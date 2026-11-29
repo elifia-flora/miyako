@@ -403,6 +403,13 @@
       "confidence": "confirmed"
     },
     {
+      "lane": "note",
+      "tick": 28800,
+      "durTicks": 7680,
+      "text": "我喜欢这串离调",
+      "confidence": "confirmed"
+    },
+    {
       "lane": "chord",
       "tick": 30720,
       "durTicks": 1920,

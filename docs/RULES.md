@@ -1540,8 +1540,27 @@ Chromium **不给滚动条伪元素做 transition**：`::-webkit-scrollbar-thumb
   `scrollForThumbDelta`），单测盯两件最容易错的事：
   **滚到底时滑块底边是否贴住轨道底边**、**拖满滑块距离是否刚好滚满内容**。
   这两个量不是 1:1，直接拿像素当偏移会在底部差出几十像素。
-- 拖动时给滑块加 `.on`（与 `:hover` 同一档宽度）：鼠标拖快了会滑出 12px，
+- 拖动时给滑块加 `.on`（与 `:hover` 同一档宽度）：鼠标拖快了会滑出热区，
   不能让它拖到一半缩回 4px。
+
+### 说「滚动条」时指哪一条
+
+用户说的滚动条是上面这条自绘细条。系统滚动条留着，但看不见。
+
+| | 系统滚动条 | 自绘细滚动条（用户指的这条） |
+|---|---|---|
+| 在哪 | 每个 `overflow: auto` 容器自己的条 | `document.body` 上的 `#slim-layer`（`position: fixed; inset: 0; z-index: 9000`） |
+| 样式 | `tokens.css` 的 `::-webkit-scrollbar`：槽 10px，拇指和轨道 `transparent` | `.slim-thumb`：常态 4px（`--line-strong`），热区 20px 内展开到 20px（`--text-faint`） |
+| 改了能看见吗 | 不能。藏它、改颜色，深色浅色都还是原来那条细的 | 能。盖住、藏起来、变粗变细都改这里 |
+
+藏 `::-webkit-scrollbar` 或写 `scrollbar-width: none`，等于去藏一条已经透明的条。用户重新跑 dev 之后仍看见滚动条，就是改错了对象。
+
+要让一块遮罩盖住它，有两个坑（2026-11-29 拖放毛玻璃踩过）：
+
+1. **`isolation: isolate` 把高 z-index 关在面板自己的层里。** `#slim-layer` 挂在 `body` 上，不在 `.library-stack` / `.table-pane` / `.detail-frame` 里面。这些容器一带 `isolation`，里面的毛玻璃写成 `z-index: 9500` 也仍在 9000 下面。要盖住，覆盖层不能被 isolation 困住，并且高于 9000。
+2. **半透明玻璃仍会透出一条淡影。** 拖拽期间要完全看不见，就给 `html` 加类，用**非 scoped** 样式藏整层：`html.drop-on #slim-layer { visibility: hidden }`。`#slim-layer` 不在 Vue 组件里，scoped 选择器选不中。松手去掉类，条回来。不要为了某一次遮罩去全局降低 `#slim-layer` 的 z-index：弹窗靠 `underModal()` 在遮罩开着时把背景那些条藏起来，平时它必须浮在内容上。
+
+例外不在这条指代里：模板编辑器的 textarea 必须把**原生**滚动条槽藏掉（`scrollbar-width: none`），否则镜像层和 textarea 的换行点差约 10px。见 §42。那不是用户说的「滚动条」。
 
 ## 39. 播放头步长、扫过发声、模板字体（v0.95）
 

@@ -11,6 +11,7 @@
 | 要做的事 | 读 |
 |---|---|
 | 界面区域叫什么、手势是什么 | `docs/UI-STRUCTURE.md` |
+| 滚动条（盖住、藏起来、变粗变细） | `docs/UI-STRUCTURE.md` §6；坑在 `docs/RULES.md` §38。眼睛看见的是自绘条，不是系统条 |
 | 改某块代码会踩什么坑 | `docs/RULES.md` 里对应的节 |
 | 改表、加列 | `docs/schema-log.md` 里相关决定；新迁移只加文件 |
 | 改和弦补全 | `docs/INPUT-FEEL.md` |
