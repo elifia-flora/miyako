@@ -2362,6 +2362,15 @@ async function registerWork() {
  * 送去主进程的路径一律先拷成普通字符串：Vue 的响应式数组过不了 IPC。
  */
 const dropHot = ref<null | 'library' | 'detail'>(null);
+/** 曲目列表的毛玻璃：list 只盖表格；search 连搜索框，高度更接近详情栏。 */
+const dropGlassScope = ref<'list' | 'search'>(localStorage.getItem('ma-drop-glass') === 'search' ? 'search' : 'list');
+function setDropGlass(scope: 'list' | 'search') {
+  dropGlassScope.value = scope;
+  localStorage.setItem('ma-drop-glass', scope);
+}
+watch(dropHot, (v) => {
+  document.documentElement.classList.toggle('drop-on', v != null);
+});
 const dropBusy = ref(false);
 const dropDialog = ref<null | any>(null);
 
@@ -2494,7 +2503,9 @@ async function openDropDialog(zone: 'library' | 'detail', paths: string[], misse
     const activeId = activeRecording.value?.id ? String(activeRecording.value.id) : versions[0]?.id ?? '';
     const kind = zone === 'detail'
       ? (preview.audio?.length ? 'detail-audio' : preview.images?.length ? 'detail-image' : 'detail-lyric')
-      : 'library-audio';
+      : preview.audio?.length
+        ? 'library-audio'
+        : 'library-image';
     dropDialog.value = {
       zone,
       kind,
@@ -2540,6 +2551,14 @@ function onDropFiles(ev: DragEvent) {
   }
   if (zone === 'library') {
     if (!split.audio.length) {
+      if (split.image.length && !split.lyric.length) {
+        if (!detail.value?.id) {
+          message.value = { key: 'drop.needWork' };
+          return;
+        }
+        void openDropDialog('library', paths, missed);
+        return;
+      }
       message.value = { key: 'drop.needDetail' };
       return;
     }
@@ -2582,6 +2601,10 @@ async function confirmDrop() {
     await commitLibrary(mode, audio, images, lyrics, mode === 'tracks' ? 'album' : 'bundle', policy, missed, rejected);
     return;
   }
+  if ((d.kind === 'detail-image' || d.kind === 'library-image') && d.coverKind === 'version' && !d.targetRecId) {
+    message.value = { key: 'drop.noVersion' };
+    return;
+  }
   if (d.kind === 'detail-audio' && d.detailAudioMode === 'variants' && !d.parentId) {
     message.value = { key: 'drop.noVersion' };
     return;
@@ -2601,7 +2624,7 @@ async function confirmDrop() {
         orchestra: String(d.orchestra || ''),
         recordedYear: String(d.year || '').trim() ? Number(d.year) : null,
       });
-    } else if (d.kind === 'detail-image') {
+    } else if (d.kind === 'detail-image' || d.kind === 'library-image') {
       res = await api.drop.commitDetailImage({
         trackId: String(d.trackId),
         paths: images,
@@ -4802,6 +4825,7 @@ watch([panelOpen, panelH, leftW, rightW, gridUnit, viewId, themeMode], () => tou
 watch(() => detail.value?.analysis?.id ?? null, () => void syncHistMenu());
 
 onBeforeUnmount(() => {
+  document.documentElement.classList.remove('drop-on');
   window.removeEventListener('dragover', onDropDragOver, true);
   window.removeEventListener('dragleave', onDropDragLeave, true);
   window.removeEventListener('drop', onDropFiles, true);
@@ -5053,6 +5077,7 @@ onBeforeUnmount(() => {
       <!-- 主区 -->
       <main class="main">
         <!-- 搜索框只占中间这一列的宽度（不通栏）：它筛的是这张表，不是整个窗口 -->
+        <div class="library-stack" :data-drop-zone="dropGlassScope === 'search' ? 'library' : undefined">
         <div class="searchrow" data-help-region="library">
           <div class="search-wrap">
             <input
@@ -5084,11 +5109,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div class="table-pane" data-drop-zone="library">
-          <div v-if="dropHot" class="drop-glass" :class="{ hot: dropHot === 'library' }">
-            <strong>{{ t('drop.zoneLibrary') }}</strong>
-            <span>{{ t('drop.zoneLibraryHint') }}</span>
-          </div>
+        <div class="table-pane" :data-drop-zone="dropGlassScope === 'list' ? 'library' : undefined">
           <LibraryView
             data-help-region="library"
             :rows="listRows"
@@ -5107,6 +5128,15 @@ onBeforeUnmount(() => {
             @context-track="openTrackMenu"
             @context-version="openRecMenu"
           />
+          <div v-if="dropHot && dropGlassScope === 'list'" class="drop-glass" :class="{ hot: dropHot === 'library' }">
+            <strong>{{ t('drop.zoneLibrary') }}</strong>
+            <span class="hint"><span>{{ t('drop.zoneLibraryHint') }}</span><span>{{ t('drop.zoneLibraryHintB') }}</span></span>
+          </div>
+        </div>
+        <div v-if="dropHot && dropGlassScope === 'search'" class="drop-glass" :class="{ hot: dropHot === 'library' }">
+          <strong>{{ t('drop.zoneLibrary') }}</strong>
+          <span class="hint"><span>{{ t('drop.zoneLibraryHint') }}</span><span>{{ t('drop.zoneLibraryHintB') }}</span></span>
+        </div>
         </div>
 
         <!--
@@ -5201,11 +5231,8 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 详情：模块清单是固定的，但每首曲目可以右键决定显示哪几块 -->
-      <aside class="detail" v-if="detail" data-help-region="detail" data-drop-zone="detail" @contextmenu.prevent="onDetailContextMenu">
-        <div v-if="dropHot" class="drop-glass" :class="{ hot: dropHot === 'detail' }">
-          <strong>{{ t('drop.zoneDetail') }}</strong>
-          <span>{{ t('drop.zoneDetailHint') }}</span>
-        </div>
+      <div v-if="detail" class="detail-frame" data-help-region="detail" data-drop-zone="detail">
+      <aside class="detail" @contextmenu.prevent="onDetailContextMenu">
         <div class="d-head">
           <h2>
             <input
@@ -6058,6 +6085,11 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </aside>
+      <div v-if="dropHot" class="drop-glass" :class="{ hot: dropHot === 'detail' }">
+        <strong>{{ t('drop.zoneDetail') }}</strong>
+        <span>{{ t('drop.zoneDetailHint') }}</span>
+      </div>
+      </div>
     </div>
 
     <!-- 播放条：时间码 / 播放头 / audio_offset_ms 都在这里 -->
@@ -6209,7 +6241,7 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="dropDialog" class="modal-mask above" @click.self="cancelDropChoose">
       <div class="modal confirm drop-dialog" role="dialog" aria-modal="true">
-        <h3>{{ dropDialog.kind === 'library-audio' ? t('drop.chooseTitle') : dropDialog.kind === 'detail-audio' ? t('drop.detailAudioTitle') : dropDialog.kind === 'detail-image' ? t('drop.imageTitle') : t('drop.lyricTitle') }}</h3>
+        <h3>{{ dropDialog.kind === 'library-audio' ? t('drop.chooseTitle') : dropDialog.kind === 'detail-audio' ? t('drop.detailAudioTitle') : (dropDialog.kind === 'detail-image' || dropDialog.kind === 'library-image') ? t('drop.imageTitle') : t('drop.lyricTitle') }}</h3>
         <div class="drop-scroll">
         <div class="drop-files">
           <p class="tiny dim">{{ t('drop.files') }}</p>
@@ -6276,7 +6308,7 @@ onBeforeUnmount(() => {
             </label>
           </div>
         </div>
-        <div v-else-if="dropDialog.kind === 'detail-image'" class="drop-choices">
+        <div v-else-if="dropDialog.kind === 'detail-image' || dropDialog.kind === 'library-image'" class="drop-choices">
           <button type="button" class="drop-choice" :class="{ on: dropDialog.coverKind === 'single' }" @click="dropDialog.coverKind = 'single'">
             <b>{{ t('drop.imageSingle') }}</b>
           </button>
@@ -6284,8 +6316,9 @@ onBeforeUnmount(() => {
             <b>{{ t('drop.imageAlbum') }}</b>
           </button>
           <div class="drop-option">
-            <button type="button" class="drop-choice" :class="{ on: dropDialog.coverKind === 'version' }" @click="dropDialog.coverKind = 'version'">
+            <button type="button" class="drop-choice" :class="{ on: dropDialog.coverKind === 'version' }" :disabled="!dropDialog.versions.length" @click="dropDialog.coverKind = 'version'">
               <b>{{ t('drop.imageVersion') }}</b>
+              <span v-if="!dropDialog.versions.length">{{ t('drop.noVersion') }}</span>
             </button>
             <label v-if="dropDialog.coverKind === 'version'" class="drop-sub">
               <select v-model="dropDialog.targetRecId">
@@ -6391,6 +6424,14 @@ onBeforeUnmount(() => {
             <button class="chip" :class="{ on: themeMode === 'timed' }" @click="setThemeMode('timed')">{{ t('prefs.themeTimed') }}</button>
           </div>
           <p class="faint tiny">{{ t('prefs.appearanceNote') }}</p>
+          <div class="inset-block">
+            <div class="s-sub">{{ t('prefs.dropGlass') }}</div>
+            <p class="faint tiny">{{ t('prefs.dropGlassNote') }}</p>
+            <div class="zoom-row">
+              <button type="button" class="chip" :class="{ on: dropGlassScope === 'list' }" @click="setDropGlass('list')">{{ t('prefs.dropGlassList') }}</button>
+              <button type="button" class="chip" :class="{ on: dropGlassScope === 'search' }" @click="setDropGlass('search')">{{ t('prefs.dropGlassSearch') }}</button>
+            </div>
+          </div>
           <p class="faint tiny">{{ t('prefs.themeNote') }}</p>
           <p v-if="themeMode === 'timed'" class="faint tiny">{{ t('prefs.themeTimedNote') }}</p>
           <!-- 自动模式下手动选的那一色不生效，得让人看见当前到底是哪一色 -->
@@ -7150,14 +7191,14 @@ body.resizing .body { transition: none; }
  * `min-width: 0` 同理：grid 子项默认 `min-width: auto`，会按内容撑住不缩。
  */
 .body.left-collapsed .sidebar,
-.body.right-collapsed .detail {
+.body.right-collapsed .detail-frame {
   min-width: 0;
   overflow: hidden;
   padding-left: 0;
   padding-right: 0;
 }
 .body.left-collapsed .sidebar { border-right-width: 0; box-shadow: none; }
-.body.right-collapsed .detail { border-left-width: 0; }
+.body.right-collapsed .detail-frame { border-left-width: 0; }
 
 /*
  * 侧栏拖拽手柄（竖的）。**类名不能叫 .splitter** —— 那是面板上下的横分隔条，
@@ -7504,6 +7545,13 @@ body.resizing .vsplit::after { opacity: 0.9; }
   display: flex; flex-direction: column;
   background: var(--bg);
 }
+.library-stack {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
 .table-pane { flex: 1; min-height: 0; overflow: hidden; position: relative; }
 
 /*
@@ -7547,9 +7595,19 @@ body.resizing .vsplit::after { opacity: 0.9; }
 .panel-btn { width: auto; padding: 0 8px; font-size: 11px; }
 .panel-btn.on { color: var(--text); border-color: var(--accent); background: var(--sel-bg); }
 
-/* 详情 */
-.detail {
+/* 详情：滚动在内层，毛玻璃在外层，才能盖住滚动条。 */
+.detail-frame {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   border-left: 1px solid var(--line);
+  background: var(--surface);
+}
+.detail {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   background: var(--surface);
   padding-bottom: 20px;
@@ -8342,7 +8400,8 @@ html[lang='en'] .k::after { content: ': '; }
 .drop-glass {
   position: absolute;
   inset: 0;
-  z-index: 6;
+  /* 自绘滚动条在 #slim-layer，z-index 9000。玻璃必须高于它，否则条会浮在玻璃上。 */
+  z-index: 9500;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -8361,10 +8420,29 @@ html[lang='en'] .k::after { content: ': '; }
 :root[data-theme="dark"] .drop-glass.hot {
   background: color-mix(in srgb, color-mix(in srgb, var(--accent-2) 31%, var(--sel-fill)) 56%, transparent);
 }
-.drop-glass strong,
-.drop-glass span { max-width: min(340px, 100%); }
-.drop-glass strong { font-size: 15px; font-weight: 500; color: var(--text); }
-.drop-glass span { font-size: 12px; line-height: 1.5; color: var(--text-dim); }
+.drop-glass strong { font-size: 15px; font-weight: 500; color: var(--text); max-width: 100%; }
+/* 短句放得下就成一行。中日按短语换，不在词中间断开；英语大约 68 字符内再换。 */
+.drop-glass .hint,
+.drop-glass > span {
+  max-width: min(68ch, 100%);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-dim);
+  text-wrap: pretty;
+}
+:root[lang^="zh"] .drop-glass .hint,
+:root[lang^="ja"] .drop-glass .hint,
+:root[lang^="zh"] .drop-glass > span,
+:root[lang^="ja"] .drop-glass > span {
+  max-width: min(40em, 100%);
+}
+.drop-glass .hint {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: 0.35em;
+}
+.drop-glass .hint > span { white-space: nowrap; }
 .drop-dialog {
   width: min(460px, calc(100vw - 48px));
   max-width: 460px;
@@ -8480,7 +8558,12 @@ html[lang='en'] .k::after { content: ': '; }
   border-color: var(--accent);
 }
 .drop-radio input[type="radio"]:checked::after { background: var(--accent); }
+/* 下面的非 scoped 样式才藏得住 #slim-layer */
 .drop-radio input[type="radio"]:focus-visible {
   box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.35);
 }
+</style>
+
+<style>
+html.drop-on #slim-layer { visibility: hidden; }
 </style>

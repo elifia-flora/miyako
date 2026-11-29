@@ -5,7 +5,7 @@
  * `i18n.zh-TW.js`（台灣）+ `i18n.zh-HK.patch.js`（香港差异表）合成。
  * 改文案去改台湾那份；只有港式用词不同才往差异表里加一条。
  *
- * 生成出来是**完整**的 1177 条，不是「覆盖层」：
+ * 生成出来是**完整**的 1183 条，不是「覆盖层」：
  * 运行时不做缺键回落，就不会出现港台混排。
  */
 export const ZH_HK = {
@@ -328,11 +328,13 @@ export const ZH_HK = {
   'drop.none': '沒有可登記的音訊檔案',
   'drop.failed': '登記失敗：{note}',
   'drop.zoneLibrary': '放開以登記為新作品',
-  'drop.zoneLibraryHint': '音訊會登記成作品。同批的圖片和歌詞，在收成一份作品時一併綁上。',
+  'drop.zoneLibraryHint': '音訊會登記成新作品。',
+  'drop.zoneLibraryHintB': '圖片再選獨立、專輯或演奏版本封面。',
   'drop.zoneDetail': '放開以綁定到目前作品',
   'drop.zoneDetailHint': '音訊、圖片或歌詞。一次只拖同一類。',
   'drop.zoneMiss': '請拖到曲目清單或作品詳情上',
-  'drop.needDetail': '請先打開作品詳情，再拖入圖片或歌詞',
+  'drop.needDetail': '請先打開作品詳情，再拖入歌詞',
+  'drop.needWork': '請先選中一首作品，再把圖片拖進曲目清單',
   'drop.oneKind': '詳情頁一次只接收同一類檔案，請分開拖入',
   'drop.bundleNote': '圖片和歌詞會綁到新建的第一條演奏版本上。多出來的只收第一份。',
   'drop.albumNote': '每份音訊各一份作品。圖片作為專輯封面；歌詞不自動綁定，請到詳情頁再掛。',
@@ -463,6 +465,10 @@ export const ZH_HK = {
   'prefs.dark': '深色',
   'prefs.light': '淺色',
   'prefs.appearanceNote': '切換會立刻生效，並記住到下次啟動。視窗按鈕的配色也跟著走。',
+  'prefs.dropGlass': '拖入曲目清單時的毛玻璃',
+  'prefs.dropGlassNote': '可以只蓋住清單，或連同搜尋框。詳情面板始終整欄蓋住，包括捲軸。',
+  'prefs.dropGlassList': '只蓋住曲目清單',
+  'prefs.dropGlassSearch': '連搜尋框一起蓋住',
   'prefs.zoom': '介面縮放',
   'prefs.zoomNote': '高分屏上預設字號偏小。這裏用 Chromium 原生縮放，文字、表格與時間線一起放大且保持清晰；Ctrl + = / − / 0 也能調。',
   'prefs.font': '介面字型',
