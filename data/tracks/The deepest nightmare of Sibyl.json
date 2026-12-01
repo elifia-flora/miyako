@@ -473,13 +473,6 @@
       "confidence": "confirmed"
     },
     {
-      "lane": "sposobin",
-      "tick": 36480,
-      "durTicks": 1920,
-      "text": "s",
-      "confidence": "confirmed"
-    },
-    {
       "lane": "degree",
       "tick": 46080,
       "durTicks": 1920,
