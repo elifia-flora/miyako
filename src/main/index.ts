@@ -37,6 +37,8 @@ import { HistoryStore, type HistEntry } from './history';
 import { WorkspaceStore, type Layout, type Rect, type UiState } from './workspaces';
 import type { LayoutConfig, LayoutPatch, WinBox } from '../shared/types';
 import { ConfigStore } from './config';
+import { factorySourcePath, patchFactoryFile } from './factoryFile';
+import { FACTORY_DEFAULTS } from '../shared/factory-defaults.js';
 import * as audioIpc from './ipc/audio';
 import * as waveIpc from './ipc/wave';
 import * as searchIpc from './ipc/search';
@@ -228,8 +230,13 @@ function announceApplied(item: HistEntry | null) {
   sendTo(win, 'history:applied', { analysisId: item.analysisId, trackId: item.trackId, seq: item.seq });
 }
 
-/** 桌面歌词样式（渲染层持久化在 localStorage，这里只做跨窗口中转） */
-let lyricStyle = { size: 34, opacity: 0.95, color: 'white', next: true };
+/** 桌面歌词样式。初始值在 factory-defaults.js，主窗口改完再广播给浮窗。 */
+let lyricStyle = {
+  size: FACTORY_DEFAULTS.desktop.size,
+  opacity: FACTORY_DEFAULTS.desktop.opacity,
+  color: FACTORY_DEFAULTS.desktop.color,
+  next: FACTORY_DEFAULTS.desktop.next,
+};
 
 /**
  * 单实例锁：必须在 whenReady 之前拿。
@@ -1326,7 +1333,14 @@ function registerIpc() {
   ipcMain.handle('app:meta', () => buildMeta());
   ipcMain.handle('app:open-data-dir', () => shell.openPath(dataDir));
   ipcMain.handle('config:get', () => configStore!.snapshot());
-  ipcMain.handle('config:update', (_e, patch) => configStore!.update(patch ?? {}));
+  ipcMain.handle('config:update', (_e, patch) => {
+    const snap = configStore!.update(patch ?? {});
+    // 每个窗口各自画滚动条。改这一项要通知全部窗口，包括写下它的那一个。
+    if (patch && typeof patch === 'object' && 'scrollbar' in (patch as object)) {
+      broadcast('config:scrollbar', snap.scrollbar);
+    }
+    return snap;
+  });
   /**
    * 只写布局：面板拖宽结束、侧栏折叠切换、独立窗口的泳道侧栏拖宽都走这条。
    * 渲染层用它上报「主窗口内部」那一半，窗口几何由主进程自己记（见 rememberWindow）。
@@ -1342,6 +1356,14 @@ function registerIpc() {
     return configStore!.setLayout(patch ?? {});
   });
   ipcMain.handle('config:open', () => shell.openPath(configStore!.file));
+  ipcMain.handle('factory:available', () => ({ ok: !!factorySourcePath() }));
+  ipcMain.handle('factory:patch', (_e, patch) => patchFactoryFile(patch));
+  ipcMain.handle('factory:open', async () => {
+    const file = factorySourcePath();
+    if (!file) return { ok: false, code: 'packaged' };
+    const err = await shell.openPath(file);
+    return err ? { ok: false, code: 'packaged', path: file } : { ok: true, path: file };
+  });
   ipcMain.handle('app:reload-vocab', () => {
     vocab = loadVocab(dataDir);
     return syncVocab(handle.db, vocab);

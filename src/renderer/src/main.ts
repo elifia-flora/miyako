@@ -11,6 +11,8 @@ import { installInputMode } from './inputmode';
 import { installSlimScroll } from './slimscroll';
 import './styles/tokens.css';
 
+document.documentElement.style.setProperty('--dpr', String(window.devicePixelRatio || 1));
+
 // 焦点环的「鼠标 / 键盘」判定：所有窗口都要，别只装在主界面上
 installInputMode();
 

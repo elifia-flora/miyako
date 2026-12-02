@@ -20,6 +20,7 @@ import { pickMode } from '@shared/suggest.js';
 import { locale, t, tn } from '../i18n';
 import { numeral } from '@shared/numeral.js';
 import { numeralStyle } from '../numeralStyle';
+import { FACTORY_DEFAULTS } from '@shared/factory-defaults.js';
 
 /**
  * `describeChord` 的包：只为建立对 `numeralStyle` 的依赖。
@@ -846,11 +847,13 @@ type FigureStyle = 'lenient' | 'strict' | 'ignore';
 function readFigureStyle(): FigureStyle {
   try {
     const v = localStorage.getItem('ma-figure-style');
-    if (v === 'strict' || v === 'ignore') return v;
+    if (v === 'lenient' || v === 'strict' || v === 'ignore') return v;
   } catch {
     /* 隐私模式读不到，用默认值 */
   }
-  return 'lenient';
+  return FACTORY_DEFAULTS.figureStyle === 'strict' || FACTORY_DEFAULTS.figureStyle === 'ignore'
+    ? FACTORY_DEFAULTS.figureStyle
+    : 'lenient';
 }
 const figureStyle = ref<FigureStyle>(readFigureStyle());
 
@@ -883,11 +886,13 @@ type FollowSelMode = 'on' | 'quiet' | 'off';
 function readFollowSel(): FollowSelMode {
   try {
     const v = localStorage.getItem('ma-follow-sel');
-    if (v === 'quiet' || v === 'off') return v;
+    if (v === 'on' || v === 'quiet' || v === 'off') return v;
   } catch {
     /* 隐私模式读不到，用默认值 */
   }
-  return 'on';
+  return FACTORY_DEFAULTS.followSel === 'quiet' || FACTORY_DEFAULTS.followSel === 'off'
+    ? FACTORY_DEFAULTS.followSel
+    : 'on';
 }
 const followSel = ref<FollowSelMode>(readFollowSel());
 
@@ -903,7 +908,7 @@ function readFlag(key: string, dflt: boolean): boolean {
   return dflt;
 }
 /** 拖动播放头时顺手选中所在和弦（**独立**于上面那三档：那三档管的是「播放时」） */
-const scrubPick = ref(readFlag('ma-scrub-pick', true));
+const scrubPick = ref(readFlag('ma-scrub-pick', FACTORY_DEFAULTS.scrubPick));
 /**
  * 拖播放头划过**没有和弦的格子**时怎么办。
  *
@@ -912,30 +917,30 @@ const scrubPick = ref(readFlag('ma-scrub-pick', true));
  *
  * 只在「拖动播放头时选中所在和弦」打开时有意义（那一项关掉就根本不会选）。
  */
-const scrubClearEmpty = ref(readFlag('ma-scrub-empty', true));
+const scrubClearEmpty = ref(readFlag('ma-scrub-empty', FACTORY_DEFAULTS.scrubEmpty));
 /** 选中动画（低配机器可以关） */
-const selAnim = ref(readFlag('ma-sel-anim', true));
+const selAnim = ref(readFlag('ma-sel-anim', FACTORY_DEFAULTS.selAnim));
 /** 粘贴会覆盖内容时先问一句 */
-const pasteWarn = ref(readFlag('ma-paste-warn', true));
+const pasteWarn = ref(readFlag('ma-paste-warn', FACTORY_DEFAULTS.pasteWarn));
 /**
  * 退出级数标记的输入态时，自动把解析出的低音写进「低音」行。
  *
  * 默认**关**：它会改写已有数据（和弦一改，旧低音就跟着变），这种事不该替用户默认点头。
  * 右键低音行标签或首选项里都能开，同一个 localStorage 键。
  */
-const bassAutofill = ref(readFlag('ma-bass-autofill', false));
+const bassAutofill = ref(readFlag('ma-bass-autofill', FACTORY_DEFAULTS.bassAutofill));
 /**
  * 级数写完后，顺手把**字母和弦**（`G7`）也写进 `chord` 行。
  *
  * 默认关，理由同低音：它会生成用户没敲过的数据。开了以后在罗马数字视图里打级数，
  * 切到字母和弦视图就已经有对应写法了 —— 这是「两份数据」拆分之后唯一省事的补偿办法。
  */
-const chordAutofill = ref(readFlag('ma-chord-autofill', false));
+const chordAutofill = ref(readFlag('ma-chord-autofill', FACTORY_DEFAULTS.chordAutofill));
 /**
  * 级数写完后顺手生成本套体系的斯波索宾标记。
  * 自动只跟**级数**（它是唯一能可靠判断功能的来源）；字母和弦那条走手点菜单。
  */
-const sposobinAutofill = ref(readFlag('ma-sposobin-autofill', false));
+const sposobinAutofill = ref(readFlag('ma-sposobin-autofill', FACTORY_DEFAULTS.sposobinAutofill));
 /**
  * 选中动画：只做「淡入」，140ms，easeOutCubic。
  *
@@ -1041,13 +1046,13 @@ function onPrefsEvent(ev: Event) {
   const key = (ev as CustomEvent)?.detail?.key;
   if (key === 'followSel') followSel.value = readFollowSel();
   if (key === 'figureStyle') figureStyle.value = readFigureStyle();
-  if (key === 'scrubPick') scrubPick.value = readFlag('ma-scrub-pick', true);
-  if (key === 'selAnim') selAnim.value = readFlag('ma-sel-anim', true);
-  if (key === 'pasteWarn') pasteWarn.value = readFlag('ma-paste-warn', true);
-  if (key === 'bassAutofill') bassAutofill.value = readFlag('ma-bass-autofill', false);
-  if (key === 'chordAutofill') chordAutofill.value = readFlag('ma-chord-autofill', false);
-  if (key === 'sposobinAutofill') sposobinAutofill.value = readFlag('ma-sposobin-autofill', false);
-  if (key === 'scrubEmpty') scrubClearEmpty.value = readFlag('ma-scrub-empty', true);
+  if (key === 'scrubPick') scrubPick.value = readFlag('ma-scrub-pick', FACTORY_DEFAULTS.scrubPick);
+  if (key === 'selAnim') selAnim.value = readFlag('ma-sel-anim', FACTORY_DEFAULTS.selAnim);
+  if (key === 'pasteWarn') pasteWarn.value = readFlag('ma-paste-warn', FACTORY_DEFAULTS.pasteWarn);
+  if (key === 'bassAutofill') bassAutofill.value = readFlag('ma-bass-autofill', FACTORY_DEFAULTS.bassAutofill);
+  if (key === 'chordAutofill') chordAutofill.value = readFlag('ma-chord-autofill', FACTORY_DEFAULTS.chordAutofill);
+  if (key === 'sposobinAutofill') sposobinAutofill.value = readFlag('ma-sposobin-autofill', FACTORY_DEFAULTS.sposobinAutofill);
+  if (key === 'scrubEmpty') scrubClearEmpty.value = readFlag('ma-scrub-empty', FACTORY_DEFAULTS.scrubEmpty);
   // 词表在别处被编辑并保存了：重读一次，否则候选要到重启才更新
   if (key === 'chordSymbols') void loadChordTable();
 }

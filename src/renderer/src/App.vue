@@ -19,6 +19,9 @@ import MenuBar from './components/MenuBar.vue';
 import VocabEditor from './components/VocabEditor.vue';
 import ChordSymbolsEditor from './components/ChordSymbolsEditor.vue';
 import { applyNumeralStyle, initNumeralStyle, numeralStyle } from './numeralStyle';
+import { FACTORY_DEFAULTS } from '@shared/factory-defaults.js';
+import FactoryDefaults from './components/FactoryDefaults.vue';
+import { onFactoryPrefsEvent, syncFactorySnapshot } from './factorySync';
 import RecordingManager from './components/RecordingManager.vue';
 import AudioMetaDialog from './components/AudioMetaDialog.vue';
 import MetaApplyDialog from './components/MetaApplyDialog.vue';
@@ -27,6 +30,8 @@ import { movementPrefix, nextMovementOrdinal } from '@shared/movement.js';
 import { TEMPLATE_VARIABLES, templateSegments } from '@shared/titleTemplate.js';
 import { applyVariable, suggestVariables } from '@shared/templateSuggest.js';
 import { LOCALES } from '@shared/i18n.js';
+import { normalizeScrollbar, scrollbarHotPx } from '@shared/scrollbar.js';
+import { applyScrollbarPref } from './slimscroll';
 import { PERIODS, periodLabel } from '@shared/search.js';
 import { classifyDroppedPaths, dropNotice } from '@shared/audiodrop.js';
 import { insertText, pickMode } from '@shared/suggest.js';
@@ -1184,10 +1189,12 @@ const viewAnalysis = computed(() => {
 
 /* ---- 首选项：界面缩放 / 字体 / 深浅色 / 语言（原设置弹窗，主题切换也搬进来了） ---- */
 const showPrefs = ref(false);
+/** 开发树里找得到 factory-defaults.js 才有。安装包里没有这份源码，入口和选项页末尾都不画。 */
+const factoryDev = ref(false);
 
-/* ---------------- 设置面板的左侧 tab ----------------
+/* ---------------- 设置面板的左侧树 ----------------
  *
- * 面板有 15 个 `.s-sec`，一屏看不下。左边一条 tab 负责「跳到哪一组」，
+ * 父级是外观 / 搜索 / 编辑 / 播放 / 窗口，子级是各块标题。
  * 右边是滚动容器；滚动时高亮跟着走（scroll spy）。
  *
  * 两条容易踩的：
@@ -1195,16 +1202,91 @@ const showPrefs = ref(false);
  *      `panes.scrollTo({ behavior: 'smooth' })`。
  *   ② 平滑滚动途中会一路经过别的组，spy 会跟着闪 —— 点击后 700ms 内不接管高亮。
  */
-const PREF_TABS = [
-  { id: 'look', label: 'prefs.tabLook' },
-  { id: 'search', label: 'prefs.tabSearch' },
-  { id: 'edit', label: 'prefs.tabEdit' },
-  { id: 'play', label: 'prefs.tabPlay' },
-  { id: 'win', label: 'prefs.tabWin' },
+const PREF_TREE = [
+  {
+    id: 'look',
+    label: 'prefs.tabLook',
+    children: [
+      { id: 'look-lang', label: 'prefs.language' },
+      { id: 'look-theme', label: 'prefs.appearance' },
+      { id: 'look-scroll', label: 'prefs.scrollbar' },
+      { id: 'look-zoom', label: 'prefs.zoom' },
+      { id: 'look-font', label: 'prefs.font' },
+      { id: 'look-tpl', label: 'prefs.tplFont' },
+      { id: 'look-numeral', label: 'prefs.numeral', when: 'numeral' as const },
+    ],
+  },
+  {
+    id: 'search',
+    label: 'prefs.tabSearch',
+    children: [{ id: 'search-scope', label: 'prefs.search' }],
+  },
+  {
+    id: 'edit',
+    label: 'prefs.tabEdit',
+    children: [
+      { id: 'edit-follow', label: 'prefs.followSel' },
+      { id: 'edit-feel', label: 'prefs.gridFeel' },
+      { id: 'edit-undo', label: 'prefs.undo' },
+      { id: 'edit-figure', label: 'prefs.figure' },
+      { id: 'edit-tpl', label: 'prefs.templates' },
+    ],
+  },
+  {
+    id: 'play',
+    label: 'prefs.tabPlay',
+    children: [
+      { id: 'play-step', label: 'prefs.step' },
+      { id: 'play-click', label: 'prefs.versionClick' },
+      { id: 'play-wave', label: 'prefs.waveCache' },
+      { id: 'play-lyrics', label: 'prefs.lyrics' },
+      { id: 'play-desktop', label: 'prefs.desktopLyrics' },
+    ],
+  },
+  {
+    id: 'win',
+    label: 'prefs.tabWin',
+    children: [
+      { id: 'win-child', label: 'prefs.childWins' },
+      { id: 'win-config', label: 'prefs.startupConfig' },
+    ],
+  },
 ];
 const prefsPanes = ref<HTMLElement | null>(null);
-const prefsTab = ref('look');
+const prefsTab = ref('look-lang');
+const prefOpen = ref<Record<string, boolean>>({
+  look: true,
+  search: true,
+  edit: true,
+  play: true,
+  win: true,
+});
 let prefsTabLock = 0;
+
+function prefKids(g: (typeof PREF_TREE)[number]) {
+  return g.children.filter((c) => c.when !== 'numeral' || locale.value !== 'en');
+}
+function firstPrefSec(g: (typeof PREF_TREE)[number]) {
+  return prefKids(g)[0]?.id ?? g.children[0].id;
+}
+function groupOf(id: string): string | null {
+  for (const g of PREF_TREE) {
+    if (g.id === id || g.children.some((c) => c.id === id)) return g.id;
+  }
+  return null;
+}
+const prefsGroup = computed(() => groupOf(prefsTab.value));
+function togglePrefBranch(id: string) {
+  prefOpen.value[id] = !prefOpen.value[id];
+}
+
+const SB_MODES = [
+  { id: 'always' as const, key: 'prefs.sbAlways' },
+  { id: 'panel' as const, key: 'prefs.sbPanel' },
+  { id: 'hidden' as const, key: 'prefs.sbHidden' },
+  { id: 'never' as const, key: 'prefs.sbNever' },
+];
+const scrollbarPref = ref(normalizeScrollbar(undefined));
 
 /* ---- 标题模板预设：官方预设只读，用户预设可增删改 ----
  *
@@ -1371,15 +1453,26 @@ async function closePrefs() {
     // 而脏标记已经复位 —— 再关一次不会再问，用户会以为「刚才问过就保住了」。
     resetTplForm();
   }
+  prefsTab.value = 'look-lang';
+  prefsTabLock = 0;
   showPrefs.value = false;
+}
+
+/** 开发侧栏：打开选项并滚到末尾的默认值配置。面板是 v-if，要等滚容器挂上。 */
+async function openFactoryPrefs() {
+  showPrefs.value = true;
+  await nextTick();
+  scrollPrefsTo('factory');
 }
 
 function scrollPrefsTo(id: string) {
   const panes = prefsPanes.value;
   if (!panes) return;
-  const el = panes.querySelector<HTMLElement>(`[data-group="${id}"]`);
+  const el = panes.querySelector<HTMLElement>(`[data-sec="${id}"]`);
   if (!el) return;
   prefsTab.value = id;
+  const g = groupOf(id);
+  if (g && !prefOpen.value[g]) prefOpen.value[g] = true;
   prefsTabLock = Date.now() + 700;
   panes.scrollTo({ top: Math.max(0, el.offsetTop - 2), behavior: 'smooth' });
 }
@@ -1387,16 +1480,110 @@ function scrollPrefsTo(id: string) {
 function onPrefsScroll() {
   const panes = prefsPanes.value;
   if (!panes || Date.now() < prefsTabLock) return;
-  const secs = [...panes.querySelectorAll<HTMLElement>('[data-group]')];
+  const secs = [...panes.querySelectorAll<HTMLElement>('[data-sec]')];
   if (!secs.length) return;
-  const y = panes.scrollTop + 6;
-  let cur = secs[0].dataset.group ?? 'look';
-  for (const sec of secs) if (sec.offsetTop <= y) cur = sec.dataset.group ?? cur;
-  // 滚到底时锁定最后一组：不然最后那一两个矮块永远高亮不到
+  const y = panes.scrollTop + 8;
+  let cur = secs[0].dataset.sec ?? 'look-lang';
+  for (const sec of secs) if (sec.offsetTop <= y) cur = sec.dataset.sec ?? cur;
+  // 滚到底时锁定最后一块：不然最后那一两个矮块永远高亮不到
   if (panes.scrollTop + panes.clientHeight >= panes.scrollHeight - 4) {
-    cur = secs[secs.length - 1].dataset.group ?? cur;
+    cur = secs[secs.length - 1].dataset.sec ?? cur;
   }
   prefsTab.value = cur;
+  const g = groupOf(cur);
+  if (g && !prefOpen.value[g]) prefOpen.value[g] = true;
+}
+
+/** 侧栏和选项树共用。默认父级虚、子级实；solid 是对调后的那一档。 */
+function readSideWeight(): 'dim' | 'solid' {
+  try {
+    const v = localStorage.getItem('ma-side-weight');
+    if (v === 'solid' || v === 'dim') return v;
+  } catch {
+    /* 用文件里的默认 */
+  }
+  return FACTORY_DEFAULTS.sideWeight === 'solid' ? 'solid' : 'dim';
+}
+const sideWeight = ref<'dim' | 'solid'>(readSideWeight());
+function applySideWeight(v: 'dim' | 'solid') {
+  sideWeight.value = v;
+  document.documentElement.dataset.sideWeight = v;
+  localStorage.setItem('ma-side-weight', v);
+}
+applySideWeight(sideWeight.value);
+
+const prefsFind = ref('');
+const prefsFindCount = ref(0);
+let prefsFindTimer = 0;
+let prefsFindRanAt = 0;
+
+function clearPrefsFindMark() {
+  (CSS as any).highlights?.delete('prefs-hit');
+}
+
+/** 正文里的命中用 CSS Highlight 罩一层，不改 Vue 管的文字节点。 */
+function runPrefsFind() {
+  prefsFindRanAt = Date.now();
+  prefsFindTimer = 0;
+  const panes = prefsPanes.value;
+  const q = prefsFind.value.trim();
+  clearPrefsFindMark();
+  if (!panes || !q) {
+    prefsFindCount.value = 0;
+    return;
+  }
+  const needle = q.toLowerCase();
+  const ranges: Range[] = [];
+  const walker = document.createTreeWalker(panes, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const text = node.nodeValue ?? '';
+      if (!text.trim()) return NodeFilter.FILTER_REJECT;
+      const el = (node as Text).parentElement;
+      if (!el || el.closest('input, textarea')) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  let node: Node | null;
+  while ((node = walker.nextNode())) {
+    const text = node.nodeValue ?? '';
+    const hay = text.toLowerCase();
+    let from = 0;
+    while (from < hay.length) {
+      const i = hay.indexOf(needle, from);
+      if (i < 0) break;
+      const end = i + needle.length;
+      const range = document.createRange();
+      range.setStart(node, i);
+      range.setEnd(node, end);
+      ranges.push(range);
+      from = end;
+    }
+  }
+  prefsFindCount.value = ranges.length;
+  if (!ranges.length) return;
+  const HighlightCtor = (window as any).Highlight;
+  if (HighlightCtor && (CSS as any).highlights) {
+    (CSS as any).highlights.set('prefs-hit', new HighlightCtor(...ranges));
+  }
+  const first = ranges[0];
+  const host = panes.getBoundingClientRect();
+  const rect = first.getBoundingClientRect();
+  const sec = (first.startContainer as Text).parentElement?.closest<HTMLElement>('[data-sec]');
+  if (sec?.dataset.sec) {
+    prefsTab.value = sec.dataset.sec;
+    const g = groupOf(sec.dataset.sec);
+    if (g && !prefOpen.value[g]) prefOpen.value[g] = true;
+  }
+  prefsTabLock = Date.now() + 700;
+  panes.scrollTo({ top: Math.max(0, panes.scrollTop + (rect.top - host.top) - 28), behavior: 'smooth' });
+}
+
+function onPrefsFindInput(ev: Event) {
+  prefsFind.value = (ev.target as HTMLInputElement).value;
+  const wait = Math.max(0, 150 - (Date.now() - prefsFindRanAt));
+  if (prefsFindTimer) window.clearTimeout(prefsFindTimer);
+  if (wait === 0) runPrefsFind();
+  else prefsFindTimer = window.setTimeout(runPrefsFind, wait);
 }
 
 /**
@@ -1440,7 +1627,17 @@ async function clearWave() {
 }
 /* 打开选项面板时刷新一次占用：数字必须是「现在的」，不能是上次关面板时的 */
 watch(showPrefs, (v) => {
-  if (v) void refreshWaveUse();
+  if (v) {
+    void refreshWaveUse();
+    void nextTick(snapSideRails);
+  }
+  else {
+    prefsFind.value = '';
+    prefsFindCount.value = 0;
+    clearPrefsFindMark();
+    if (prefsFindTimer) window.clearTimeout(prefsFindTimer);
+    prefsFindTimer = 0;
+  }
 });
 
 /**
@@ -1462,11 +1659,12 @@ const CLICK_VERSION_MODES: { id: ClickVersionMode; key: string }[] = [
 function readClickVersionMode(): ClickVersionMode {
   try {
     const v = localStorage.getItem('ma-version-click');
-    if (v === 'play' || v === 'defer' || v === 'ignore') return v;
+    if (v === 'pause' || v === 'play' || v === 'defer' || v === 'ignore') return v;
   } catch {
     /* 隐私模式读不到，用默认值 */
   }
-  return 'pause';
+  const d = FACTORY_DEFAULTS.versionClick;
+  return d === 'play' || d === 'defer' || d === 'ignore' || d === 'pause' ? d : 'pause';
 }
 const clickVersionMode = ref<ClickVersionMode>(readClickVersionMode());
 /** defer 模式：播放中点了哪一版，等暂停/播完再真正切过去 */
@@ -1499,11 +1697,13 @@ const FOLLOW_SEL_MODES: { id: FollowSelMode; key: string }[] = [
 function readFollowSel(): FollowSelMode {
   try {
     const v = localStorage.getItem('ma-follow-sel');
-    if (v === 'quiet' || v === 'off') return v;
+    if (v === 'on' || v === 'quiet' || v === 'off') return v;
   } catch {
     /* 隐私模式读不到，用默认值 */
   }
-  return 'on';
+  return FACTORY_DEFAULTS.followSel === 'quiet' || FACTORY_DEFAULTS.followSel === 'off'
+    ? FACTORY_DEFAULTS.followSel
+    : 'on';
 }
 const followSel = ref<FollowSelMode>(readFollowSel());
 
@@ -1519,32 +1719,32 @@ function readBool(key: string, dflt: boolean): boolean {
   return dflt;
 }
 /** 拖动播放头时选中所在和弦（独立于「播放时跟随」那三档） */
-const scrubPick = ref(readBool('ma-scrub-pick', true));
+const scrubPick = ref(readBool('ma-scrub-pick', FACTORY_DEFAULTS.scrubPick));
 /** 选区动画：低配机器可以关 */
-const selAnim = ref(readBool('ma-sel-anim', true));
+const selAnim = ref(readBool('ma-sel-anim', FACTORY_DEFAULTS.selAnim));
 /** 粘贴会覆盖内容时先确认 */
-const pasteWarn = ref(readBool('ma-paste-warn', true));
+const pasteWarn = ref(readBool('ma-paste-warn', FACTORY_DEFAULTS.pasteWarn));
 /**
  * 每次退出级数标记的输入态就自动补低音。
  *
  * 默认**关** —— 它会改写已有低音（和弦一改旧低音就跟着变），自动改数据不该替用户点头。
  * 和网格里「低音行标签右键菜单」的勾选项是同一个键，两边都能开关。
  */
-const bassAutofill = ref(readBool('ma-bass-autofill', false));
+const bassAutofill = ref(readBool('ma-bass-autofill', FACTORY_DEFAULTS.bassAutofill));
 /** 级数写完顺手生成字母和弦（V7 → G7）：与低音填充同一套开关，默认关 */
-const chordAutofill = ref(readBool('ma-chord-autofill', false));
+const chordAutofill = ref(readBool('ma-chord-autofill', FACTORY_DEFAULTS.chordAutofill));
 /** 级数写完顺手生成斯波索宾标记：自动只跟级数（字母和弦反推级数不可靠） */
-const sposobinAutofill = ref(readBool('ma-sposobin-autofill', false));
+const sposobinAutofill = ref(readBool('ma-sposobin-autofill', FACTORY_DEFAULTS.sposobinAutofill));
 /**
  * 曲库搜索是否把时间线「备注」行算进去。
  * 默认开 —— 用户就是为了能搜到备注才加的这一项；菜单和选项页是同一个开关。
  */
-const searchNotes = ref(readBool('ma-search-notes', true));
+const searchNotes = ref(readBool('ma-search-notes', FACTORY_DEFAULTS.searchNotes));
 /**
  * 启动时自动打开「动态操作帮助」窗口（和歌词播报器同一时机：主窗口完全启动之后）。
  * 默认开 —— 这窗口就是给新手看手势的，藏着不如打开；嫌挡可以在窗口里关掉置顶或直接关窗。
  */
-const helpAutoOpen = ref(readBool('ma-help-auto', true));
+const helpAutoOpen = ref(readBool('ma-help-auto', FACTORY_DEFAULTS.helpAuto));
 
 /**
  * 撤销历史的两个数字：
@@ -1740,8 +1940,19 @@ async function openSupport() {
   }
 }
 
-const undoLimit = ref(Number(localStorage.getItem('ma-undo-limit')) || 0);
-const undoPersist = ref(Number(localStorage.getItem('ma-undo-persist')) || 50);
+function readStoredNum(key: string, dflt: number): number {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw == null || raw === '') return dflt;
+    const n = Number(raw);
+    if (Number.isFinite(n)) return n;
+  } catch {
+    /* 用文件里的默认 */
+  }
+  return dflt;
+}
+const undoLimit = ref(readStoredNum('ma-undo-limit', FACTORY_DEFAULTS.undoLimit));
+const undoPersist = ref(readStoredNum('ma-undo-persist', FACTORY_DEFAULTS.undoPersist));
 function applyUndoConfig() {
   const limit = Math.max(0, Math.floor(Number(undoLimit.value) || 0));
   const persist = Math.max(1, Math.floor(Number(undoPersist.value) || 50));
@@ -1756,7 +1967,7 @@ function applyUndoConfig() {
   void api.history?.config?.({ limit, persist });
 }
 /** 拖播放头划过空格子时清空选区（默认开）。只在「拖动播放头时选中所在和弦」打开时有意义 */
-const scrubClearEmpty = ref(readBool('ma-scrub-empty', true));
+const scrubClearEmpty = ref(readBool('ma-scrub-empty', FACTORY_DEFAULTS.scrubEmpty));
 
 function saveBool(key: string, val: boolean, prefsKey: string) {
   try {
@@ -1787,11 +1998,13 @@ const FIGURE_STYLES: { id: FigureStyle; key: string }[] = [
 function readFigureStyle(): FigureStyle {
   try {
     const v = localStorage.getItem('ma-figure-style');
-    if (v === 'strict' || v === 'ignore') return v;
+    if (v === 'lenient' || v === 'strict' || v === 'ignore') return v;
   } catch {
     /* 隐私模式读不到，用默认值 */
   }
-  return 'lenient';
+  return FACTORY_DEFAULTS.figureStyle === 'strict' || FACTORY_DEFAULTS.figureStyle === 'ignore'
+    ? FACTORY_DEFAULTS.figureStyle
+    : 'lenient';
 }
 const figureStyle = ref<FigureStyle>(readFigureStyle());
 
@@ -1819,30 +2032,97 @@ const editRowId = ref<string | null>(null);
 const editCaretEnd = ref(false);
 /** 新乐章的默认前缀（只给补全逻辑判断「前缀之后才是要补的段」，不限制用户编辑） */
 const editPrefix = ref<string | null>(null);
-const uiZoom = ref(1);
+const uiZoom = ref(Number(FACTORY_DEFAULTS.zoom) || 1);
 /* 默认无衬线：等宽做整界面在中文与长备注里太挤；等宽仍可在设置里切回。
    老版本把 mono 写进过 localStorage，这里做一次迁移，否则用户看不到默认变了。 */
 const FONT_VER = '2';
 if (localStorage.getItem('ma-font-ver') !== FONT_VER) {
-  localStorage.setItem('ma-font', 'ui');
+  localStorage.setItem('ma-font', FACTORY_DEFAULTS.font === 'mono' ? 'mono' : 'ui');
   localStorage.setItem('ma-font-ver', FONT_VER);
 }
-const uiFont = ref<'mono' | 'ui'>((localStorage.getItem('ma-font') as any) ?? 'ui');
+const storedFont = localStorage.getItem('ma-font');
+const uiFont = ref<'mono' | 'ui'>(storedFont === 'mono' || storedFont === 'ui' ? storedFont : (FACTORY_DEFAULTS.font === 'mono' ? 'mono' : 'ui'));
 const ZOOMS = [0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
 /* ---- 歌词播报器 / 桌面歌词选项 ---- */
-const lyricsAutoOpen = ref(localStorage.getItem('ma-lyrics-auto') !== '0');
+const lyricsAutoOpen = ref(readBool('ma-lyrics-auto', FACTORY_DEFAULTS.lyricsAuto));
 /* ---- 启动配置（userData/config.json） ----
  * 歌词 / 帮助的自动打开、安全模式都以文件为准；localStorage 只用于旧版本迁移。
  */
-const safeMode = ref(false);
+const safeMode = ref(FACTORY_DEFAULTS.safeMode === true);
 const configPath = ref('');
 const configParseError = ref<string | null>(null);
 const configError = ref<string | null>(null);
 const configBusy = ref(false);
-const desktopEnable = ref(localStorage.getItem('ma-desktop') === '1');
-const desktopStyle = ref({ size: 34, opacity: 0.95, color: 'white' as 'white' | 'accent' | 'warm', next: true });
+const desktopEnable = ref(readBool('ma-desktop', FACTORY_DEFAULTS.desktopEnable));
+const desktopColor = (FACTORY_DEFAULTS.desktop.color === 'accent' || FACTORY_DEFAULTS.desktop.color === 'warm')
+  ? FACTORY_DEFAULTS.desktop.color
+  : 'white';
+const desktopStyle = ref({
+  size: FACTORY_DEFAULTS.desktop.size,
+  opacity: FACTORY_DEFAULTS.desktop.opacity,
+  color: desktopColor as 'white' | 'accent' | 'warm',
+  next: FACTORY_DEFAULTS.desktop.next !== false,
+});
 const desktopOpacityPct = ref(Math.round(desktopStyle.value.opacity * 100));
+function factorySnapshot() {
+  let timePrimary = FACTORY_DEFAULTS.timePrimary;
+  let timeSecondary = FACTORY_DEFAULTS.timeSecondary;
+  let fps = FACTORY_DEFAULTS.fps;
+  try {
+    const p = localStorage.getItem('ma-time-primary');
+    const s = localStorage.getItem('ma-time-secondary');
+    const f = Number(localStorage.getItem('ma-fps'));
+    if (p === 'bars' || p === 'timecode' || p === 'ms') timePrimary = p;
+    if (s === 'bars' || s === 'timecode' || s === 'ms') timeSecondary = s;
+    if ([24, 25, 30, 50, 60].includes(f)) fps = f;
+  } catch {
+    /* 播放条那三项用文件里的默认 */
+  }
+  return {
+    lang: locale.value,
+    themeMode: themeMode.value,
+    dropGlass: dropGlassScope.value,
+    sideInset: {
+      light: { l: sideInset.value.light.l, r: sideInset.value.light.r },
+      dark: { l: sideInset.value.dark.l, r: sideInset.value.dark.r },
+    },
+    sideWeight: sideWeight.value,
+    scrollbar: { ...scrollbarPref.value },
+    zoom: uiZoom.value,
+    font: uiFont.value,
+    tplFont: tplFont.value,
+    numeral: numeralStyle.value,
+    searchNotes: searchNotes.value,
+    followSel: followSel.value,
+    scrubPick: scrubPick.value,
+    scrubEmpty: scrubClearEmpty.value,
+    selAnim: selAnim.value,
+    pasteWarn: pasteWarn.value,
+    bassAutofill: bassAutofill.value,
+    chordAutofill: chordAutofill.value,
+    sposobinAutofill: sposobinAutofill.value,
+    undoLimit: undoLimit.value,
+    undoPersist: undoPersist.value,
+    figureStyle: figureStyle.value,
+    step: { ...stepPrefs.value },
+    versionClick: clickVersionMode.value,
+    waveMb: waveLimit.value,
+    lyricsAuto: lyricsAutoOpen.value,
+    desktopEnable: desktopEnable.value,
+    desktop: {
+      size: desktopStyle.value.size,
+      opacity: desktopStyle.value.opacity,
+      color: desktopStyle.value.color,
+      next: desktopStyle.value.next,
+    },
+    helpAuto: helpAutoOpen.value,
+    safeMode: safeMode.value,
+    fps,
+    timePrimary,
+    timeSecondary,
+  };
+}
 const desktopColors = [
   { id: 'white', label: t('prefs.colorWhite') },
   { id: 'accent', label: t('prefs.colorAccent') },
@@ -1896,6 +2176,8 @@ async function loadAppConfig() {
     lyricsAutoOpen.value = cfg.startup.lyrics;
     helpAutoOpen.value = cfg.startup.help;
     safeMode.value = cfg.safeMode;
+    scrollbarPref.value = normalizeScrollbar(cfg.scrollbar);
+    applyScrollbarPref(scrollbarPref.value);
     configPath.value = cfg.path;
     configParseError.value = cfg.parseError;
   } catch (e) {
@@ -1911,6 +2193,8 @@ async function saveStartupConfig(patch: any) {
     lyricsAutoOpen.value = cfg.startup.lyrics;
     helpAutoOpen.value = cfg.startup.help;
     safeMode.value = cfg.safeMode;
+    scrollbarPref.value = normalizeScrollbar(cfg.scrollbar);
+    applyScrollbarPref(scrollbarPref.value);
     configPath.value = cfg.path;
     configParseError.value = cfg.parseError;
     configError.value = null;
@@ -1931,6 +2215,12 @@ function saveHelpAuto() {
 function saveSafeMode() {
   void saveStartupConfig({ safeMode: safeMode.value });
 }
+function setScrollbar(patch: Partial<{ mode: 'always' | 'panel' | 'hidden' | 'never'; near: boolean; scroll: boolean; scale: number; thin: number; grow: boolean; leaveMs: number; scrollMs: number }>) {
+  const next = normalizeScrollbar({ ...scrollbarPref.value, ...patch });
+  scrollbarPref.value = next;
+  applyScrollbarPref(next);
+  void saveStartupConfig({ scrollbar: next });
+}
 function openConfigFile() {
   void api.config.openFile();
 }
@@ -1940,6 +2230,7 @@ async function applyZoom(z: number) {
   const v = Math.min(2, Math.max(0.8, Math.round(z * 100) / 100));
   uiZoom.value = await api.ui.setZoom(v);
   localStorage.setItem('ma-zoom', String(uiZoom.value));
+  void nextTick(snapSideRails);
 }
 
 function applyFont(f: 'mono' | 'ui') {
@@ -2363,7 +2654,12 @@ async function registerWork() {
  */
 const dropHot = ref<null | 'library' | 'detail'>(null);
 /** 曲目列表的毛玻璃：list 只盖表格；search 连搜索框，高度更接近详情栏。 */
-const dropGlassScope = ref<'list' | 'search'>(localStorage.getItem('ma-drop-glass') === 'search' ? 'search' : 'list');
+const dropGlassScope = ref<'list' | 'search'>(readDropGlass());
+function readDropGlass(): 'list' | 'search' {
+  const v = localStorage.getItem('ma-drop-glass');
+  if (v === 'list' || v === 'search') return v;
+  return FACTORY_DEFAULTS.dropGlass === 'search' ? 'search' : 'list';
+}
 function setDropGlass(scope: 'list' | 'search') {
   dropGlassScope.value = scope;
   localStorage.setItem('ma-drop-glass', scope);
@@ -4124,9 +4420,13 @@ watch(text, () => {
  * 不用管这个颜色是被谁决定的 —— 广播 app:theme 时传的是 theme，不是 mode。
  */
 type ThemeMode = 'dark' | 'light' | 'system' | 'timed';
-const themeMode = ref<ThemeMode>(
-  ((localStorage.getItem('ma-theme-mode') as any) ?? 'dark') as ThemeMode
-);
+const themeMode = ref<ThemeMode>(readThemeMode());
+function readThemeMode(): ThemeMode {
+  const v = localStorage.getItem('ma-theme-mode');
+  if (v === 'dark' || v === 'light' || v === 'system' || v === 'timed') return v;
+  const d = FACTORY_DEFAULTS.themeMode;
+  return d === 'light' || d === 'system' || d === 'timed' || d === 'dark' ? d : 'dark';
+}
 const theme = ref<'dark' | 'light'>('dark');
 
 /* ---------------- 侧栏留白：浅色 / 深色各存一份 ----------------
@@ -4137,7 +4437,10 @@ const theme = ref<'dark' | 'light'>('dark');
  */
 type SideInset = { l: number; r: number };
 type SideInsetSet = { light: SideInset; dark: SideInset };
-const DEFAULT_SIDE_INSET: SideInsetSet = { light: { l: 36, r: 12 }, dark: { l: 36, r: 12 } };
+const DEFAULT_SIDE_INSET: SideInsetSet = {
+  light: { l: FACTORY_DEFAULTS.sideInset.light.l, r: FACTORY_DEFAULTS.sideInset.light.r },
+  dark: { l: FACTORY_DEFAULTS.sideInset.dark.l, r: FACTORY_DEFAULTS.sideInset.dark.r },
+};
 const sideInset = ref<SideInsetSet>({ ...DEFAULT_SIDE_INSET, light: { ...DEFAULT_SIDE_INSET.light }, dark: { ...DEFAULT_SIDE_INSET.dark } });
 try {
   const raw = JSON.parse(localStorage.getItem('ma-side-inset') || 'null') as Partial<SideInsetSet> | null;
@@ -4165,7 +4468,30 @@ function setSideInset(mode: 'light' | 'dark', side: 'l' | 'r', v: unknown) {
   } catch {
     /* 存不下就只在本次会话生效 */
   }
-  void nextTick(measureSideMinW);
+  void nextTick(() => {
+    measureSideMinW();
+    snapSideRails();
+  });
+}
+
+/** 树线对齐到物理像素。主侧栏和选项树的起点不同，同一个左边距会一个清晰、一个发虚。 */
+function snapSideRails() {
+  const dpr = window.devicePixelRatio || 1;
+  document.documentElement.style.setProperty('--dpr', String(dpr));
+  for (const el of document.querySelectorAll<HTMLElement>('.side-group')) {
+    if (!el.isConnected || el.getClientRects().length === 0) continue;
+    const x = el.getBoundingClientRect().left;
+    const snapped = Math.round(x * dpr) / dpr;
+    el.style.setProperty('--rail-snap', `${snapped - x}px`);
+  }
+}
+let snapRaf = 0;
+function scheduleSnap() {
+  if (snapRaf) return;
+  snapRaf = requestAnimationFrame(() => {
+    snapRaf = 0;
+    snapSideRails();
+  });
 }
 
 /** 选项面板里那两行的顺序（浅色在上、深色在下） */
@@ -4457,7 +4783,24 @@ watch(panelH, (v) => {
   if (!resizing) localStorage.setItem('ma-panel-h', String(v));
 });
 
+watch(() => factorySnapshot(), (now, prev) => syncFactorySnapshot(now, prev));
+
 onMounted(async () => {
+  window.addEventListener('ma:prefs', onFactoryPrefsEvent);
+  void (async () => {
+    try {
+      const probe = api.factory?.available;
+      if (probe) {
+        factoryDev.value = !!(await probe())?.ok;
+        return;
+      }
+      // 旧的预加载没有 available：空补丁不会写文件。找得到源码时返回 empty，安装包返回 packaged。
+      const res = await api.factory?.patch?.({});
+      factoryDev.value = res?.code === 'empty';
+    } catch {
+      factoryDev.value = false;
+    }
+  })();
   window.addEventListener('dragover', onDropDragOver, true);
   window.addEventListener('dragleave', onDropDragLeave, true);
   window.addEventListener('drop', onDropFiles, true);
@@ -4470,7 +4813,7 @@ onMounted(async () => {
    * 而排在后面就会出事：任何新加的 `await`（比如读 config.json 的面板尺寸）
    * 都会把它推到「别的东西已经跑起来之后」，看上去就像「缩放自己跳回 100%」。
    */
-  await applyZoom(Number(localStorage.getItem('ma-zoom')) || 1);
+  await applyZoom(Number(localStorage.getItem('ma-zoom')) || FACTORY_DEFAULTS.zoom || 1);
   // 转位数字写法（汉字 / 阿拉伯）：shared 层是全局状态，启动时灌一次
   initNumeralStyle();
   applyFont(uiFont.value);
@@ -4781,7 +5124,9 @@ onMounted(async () => {
   });
   window.addEventListener('resize', () => {
     panelH.value = Math.min(panelH.value, maxPanelH());
+    scheduleSnap();
   });
+  window.addEventListener('scroll', scheduleSnap, true);
 
   /*
    * 量侧栏最小宽度（见 `measureSideMinW`）。
@@ -4792,7 +5137,11 @@ onMounted(async () => {
    */
   void nextTick(() => {
     measureSideMinW();
-    void document.fonts.ready.then(measureSideMinW).catch(() => undefined);
+    snapSideRails();
+    void document.fonts.ready.then(() => {
+      measureSideMinW();
+      snapSideRails();
+    }).catch(() => undefined);
   });
 });
 
@@ -4825,6 +5174,8 @@ watch([panelOpen, panelH, leftW, rightW, gridUnit, viewId, themeMode], () => tou
 watch(() => detail.value?.analysis?.id ?? null, () => void syncHistMenu());
 
 onBeforeUnmount(() => {
+  clearPrefsFindMark();
+  if (prefsFindTimer) window.clearTimeout(prefsFindTimer);
   document.documentElement.classList.remove('drop-on');
   window.removeEventListener('dragover', onDropDragOver, true);
   window.removeEventListener('dragleave', onDropDragLeave, true);
@@ -4853,6 +5204,8 @@ onBeforeUnmount(() => {
   unsubOpenGrid?.();
   unsubOpenGrid = null;
   clearTimeout(wsLastTimer);
+  window.removeEventListener('scroll', scheduleSnap, true);
+  window.removeEventListener('ma:prefs', onFactoryPrefsEvent);
   if (themeTimer) clearInterval(themeTimer);
 });
 </script>
@@ -5070,6 +5423,9 @@ onBeforeUnmount(() => {
           <!-- 帮助作者也是帮助：完全自愿，不影响任何功能 -->
           <button class="side-i" @click="openSupport()">
             <span class="side-label">{{ t('sidebar.support') }}</span>
+          </button>
+          <button v-if="factoryDev" class="side-i" @click="openFactoryPrefs()">
+            <span class="side-label">{{ t('sidebar.factoryDefaults') }}</span>
           </button>
         </div>
       </aside>
@@ -5299,139 +5655,153 @@ onBeforeUnmount(() => {
               >{{ detail.subtitle || t('detail.subtitle') }}</span
             >
           </p>
-          <p class="d-period" :class="{ empty: !periodText }">
-            <input
-              v-if="editField === 'period'"
-              ref="editInputEl"
-              v-model="editDraft"
-              class="edit-input"
-              :placeholder="t('detail.editPeriod')"
-              :disabled="editSaving"
-              @dblclick.stop
-              @keydown.stop
-              @keydown.enter.prevent="commitOnEnter"
-              @keydown.esc.prevent="cancelEdit"
-              @blur="commitOnBlur"
-            />
-            <span
-              v-else
-              class="editable"
-              :title="t('detail.editPeriod')"
-              @dblclick.stop="startEdit('period')"
-              >{{ periodText || t('dim.period') }}</span
-            >
+          <!-- 时期 / 流派 / 专辑：和专辑序号一样是「键：值」。空的写「未标注」，不要把键名再当值 -->
+          <p class="d-kv" :class="{ empty: !periodText }">
+            <span class="k">{{ t('dim.period') }}</span>
+            <span class="d-kv-v">
+              <input
+                v-if="editField === 'period'"
+                ref="editInputEl"
+                v-model="editDraft"
+                class="edit-input"
+                :placeholder="t('detail.editPeriod')"
+                :disabled="editSaving"
+                @dblclick.stop
+                @keydown.stop
+                @keydown.enter.prevent="commitOnEnter"
+                @keydown.esc.prevent="cancelEdit"
+                @blur="commitOnBlur"
+              />
+              <span
+                v-else
+                class="editable"
+                :title="t('detail.editPeriod')"
+                @dblclick.stop="startEdit('period')"
+                >{{ periodText || t('detail.none') }}</span
+              >
+            </span>
           </p>
           <!-- 流派：与时期并列，但它是「写法与来源」，与历史分期不是一回事 -->
-          <div class="d-genre" :class="{ empty: !genreText }">
-            <input
-              v-if="editField === 'genre'"
-              ref="editInputEl"
-              v-model="editDraft"
-              class="edit-input"
-              :placeholder="t('detail.editGenre')"
-              :disabled="editSaving"
-              @dblclick.stop
-              @keydown.stop
-              @keydown="onFieldKey"
-              @input="onFieldInput"
-              @blur="commitOnBlur"
-            />
-            <span
-              v-else
-              class="editable"
-              :title="t('detail.editGenre')"
-              @dblclick.stop="startEdit('genre')"
-              >{{ genreText || t('dim.genre') }}</span
-            >
-            <ul v-if="editField === 'genre' && fieldSugOpen" class="field-sug">
-              <li
-                v-for="(s, i) in fieldSug"
-                :key="s.id"
-                :class="{ on: i === fieldSugActive }"
-                @mousemove="fieldSugActive = i"
-                @mousedown.prevent="applyFieldSug(s)"
+          <div class="d-kv d-genre" :class="{ empty: !genreText }">
+            <span class="k">{{ t('dim.genre') }}</span>
+            <div class="d-kv-v">
+              <input
+                v-if="editField === 'genre'"
+                ref="editInputEl"
+                v-model="editDraft"
+                class="edit-input"
+                :placeholder="t('detail.editGenre')"
+                :disabled="editSaving"
+                @dblclick.stop
+                @keydown.stop
+                @keydown="onFieldKey"
+                @input="onFieldInput"
+                @blur="commitOnBlur"
+              />
+              <span
+                v-else
+                class="editable"
+                :title="t('detail.editGenre')"
+                @dblclick.stop="startEdit('genre')"
+                >{{ genreText || t('detail.none') }}</span
               >
-                <span>{{ locale === 'en' ? s.name : s.display || s.name }}</span>
-                <em>{{ t('sug.how.' + s.how) }}</em>
-              </li>
-            </ul>
+              <ul v-if="editField === 'genre' && fieldSugOpen" class="field-sug">
+                <li
+                  v-for="(s, i) in fieldSug"
+                  :key="s.id"
+                  :class="{ on: i === fieldSugActive }"
+                  @mousemove="fieldSugActive = i"
+                  @mousedown.prevent="applyFieldSug(s)"
+                >
+                  <span>{{ locale === 'en' ? s.name : s.display || s.name }}</span>
+                  <em>{{ t('sug.how.' + s.how) }}</em>
+                </li>
+              </ul>
+            </div>
           </div>
           <!-- 专辑：自由文本，不进词表 -->
-          <p class="d-album" :class="{ empty: !detail.album }">
-            <input
-              v-if="editField === 'album'"
-              ref="editInputEl"
-              v-model="editDraft"
-              class="edit-input"
-              :placeholder="t('detail.editAlbum')"
-              :disabled="editSaving"
-              @dblclick.stop
-              @keydown.stop
-              @keydown.enter.prevent="commitOnEnter"
-              @keydown.esc.prevent="cancelEdit"
-              @blur="commitOnBlur"
-            />
-            <span
-              v-else
-              class="editable"
-              :title="t('detail.editAlbum')"
-              @dblclick.stop="startEdit('album')"
-              >{{ detail.album || t('detail.album') }}</span
-            >
+          <p class="d-kv" :class="{ empty: !detail.album }">
+            <span class="k">{{ t('detail.album') }}</span>
+            <span class="d-kv-v">
+              <input
+                v-if="editField === 'album'"
+                ref="editInputEl"
+                v-model="editDraft"
+                class="edit-input"
+                :placeholder="t('detail.editAlbum')"
+                :disabled="editSaving"
+                @dblclick.stop
+                @keydown.stop
+                @keydown.enter.prevent="commitOnEnter"
+                @keydown.esc.prevent="cancelEdit"
+                @blur="commitOnBlur"
+              />
+              <span
+                v-else
+                class="editable"
+                :title="t('detail.editAlbum')"
+                @dblclick.stop="startEdit('album')"
+                >{{ detail.album || t('detail.none') }}</span
+              >
+            </span>
           </p>
           <!-- 专辑序号：这张专辑里第几首。专辑是自由文本，序号是它内部的顺序 -->
-          <p class="d-album-no" :class="{ empty: detail.albumTrackNo == null }">
+          <p class="d-kv d-album-no" :class="{ empty: detail.albumTrackNo == null }">
             <span class="k">{{ t('detail.albumNo') }}</span>
-            <input
-              v-if="editField === 'albumNo'"
-              ref="editInputEl"
-              v-model="editDraft"
-              class="edit-input num"
-              type="number"
-              min="1"
-              step="1"
-              :placeholder="t('detail.editAlbumNo')"
-              :disabled="editSaving"
-              @dblclick.stop
-              @keydown.stop
-              @keydown.enter.prevent="commitOnEnter"
-              @keydown.esc.prevent="cancelEdit"
-              @blur="commitOnBlur"
-            />
-            <span
-              v-else
-              class="editable"
-              :title="t('detail.editAlbumNo')"
-              @dblclick.stop="startEdit('albumNo')"
-              >{{ detail.albumTrackNo == null ? t('detail.none') : t('detail.albumNoValue', { n: detail.albumTrackNo }) }}</span
-            >
+            <span class="d-kv-v">
+              <input
+                v-if="editField === 'albumNo'"
+                ref="editInputEl"
+                v-model="editDraft"
+                class="edit-input num"
+                type="number"
+                min="1"
+                step="1"
+                :placeholder="t('detail.editAlbumNo')"
+                :disabled="editSaving"
+                @dblclick.stop
+                @keydown.stop
+                @keydown.enter.prevent="commitOnEnter"
+                @keydown.esc.prevent="cancelEdit"
+                @blur="commitOnBlur"
+              />
+              <span
+                v-else
+                class="editable"
+                :title="t('detail.editAlbumNo')"
+                @dblclick.stop="startEdit('albumNo')"
+                >{{ detail.albumTrackNo == null ? t('detail.none') : t('detail.albumNoValue', { n: detail.albumTrackNo }) }}</span
+              >
+            </span>
           </p>
           <!-- 歌词挪到「音源与录音版本」区块的图片绑定下方 ——
                连接、绑定这一类「把外部文件接进来」的动作集中在一处，
                不用在面板上下两头来回找。 -->
-          <!-- 别名只加一个冒号，词与词之间维持原来的「/」分隔 -->
-          <p v-if="showSection('aliases')" class="alias-line" :class="{ empty: !detail.aliases?.length }">
+          <!-- 别名只加一个冒号，词与词之间维持原来的「/」分隔。键的颜色和专辑序号同一档 -->
+          <p v-if="showSection('aliases')" class="d-kv alias-line" :class="{ empty: !detail.aliases?.length }">
             <span class="k">{{ t('detail.alias') }}</span>
-            <input
-              v-if="editField === 'aliases'"
-              ref="editInputEl"
-              v-model="editDraft"
-              class="edit-input"
-              :placeholder="t('detail.editAliases')"
-              :disabled="editSaving"
-              @dblclick.stop
-              @keydown.stop
-              @keydown.enter.prevent="commitOnEnter"
-              @keydown.esc.prevent="cancelEdit"
-              @blur="commitOnBlur"
-            />
-            <span
-              v-else
-              class="editable"
-              :title="t('detail.editAliases')"
-              @dblclick.stop="startEdit('aliases')"
-              >{{ detail.aliases?.length ? detail.aliases.join(' / ') : t('detail.none') }}</span
-            >
+            <span class="d-kv-v">
+              <input
+                v-if="editField === 'aliases'"
+                ref="editInputEl"
+                v-model="editDraft"
+                class="edit-input"
+                :placeholder="t('detail.editAliases')"
+                :disabled="editSaving"
+                @dblclick.stop
+                @keydown.stop
+                @keydown.enter.prevent="commitOnEnter"
+                @keydown.esc.prevent="cancelEdit"
+                @blur="commitOnBlur"
+              />
+              <span
+                v-else
+                class="editable"
+                :title="t('detail.editAliases')"
+                @dblclick.stop="startEdit('aliases')"
+                >{{ detail.aliases?.length ? detail.aliases.join(' / ') : t('detail.none') }}</span
+              >
+            </span>
           </p>
           <div
             v-if="showSection('moods')"
@@ -6386,19 +6756,59 @@ onBeforeUnmount(() => {
         </div>
 
                 <div class="s-body">
-          <nav class="s-nav" aria-label="preferences sections">
-            <button
-              v-for="tb in PREF_TABS"
-              :key="tb.id"
-              :class="{ on: prefsTab === tb.id }"
-              @click="scrollPrefsTo(tb.id)"
-            >
-              {{ t(tb.label) }}
-            </button>
+          <nav
+            class="s-nav"
+            aria-label="preferences sections"
+            :style="{ '--side-inset-l': sideInsetNow.l + 'px', '--side-inset-r': sideInsetNow.r + 'px' }"
+          >
+            <div class="s-find">
+              <input
+                class="side-search-input"
+                :value="prefsFind"
+                :placeholder="t('prefs.findPh')"
+                @input="onPrefsFindInput"
+              />
+              <p v-if="prefsFind.trim() && prefsFindCount === 0" class="faint tiny s-find-empty">{{ t('prefs.findNone') }}</p>
+            </div>
+            <div class="s-nav-scroll">
+            <div v-for="g in PREF_TREE" :key="g.id">
+              <div class="side-h side-toggle" :class="{ here: prefsGroup === g.id }">
+                <button
+                  type="button"
+                  class="s-twist"
+                  :aria-expanded="!!prefOpen[g.id]"
+                  @click="togglePrefBranch(g.id)"
+                >
+                  <svg class="side-chev" :class="{ open: prefOpen[g.id] }" viewBox="0 0 12 12" aria-hidden="true">
+                    <path d="M4.5 2.5 L8 6 L4.5 9.5" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class="side-title s-branch-label"
+                  @click="scrollPrefsTo(firstPrefSec(g))"
+                >
+                  {{ t(g.label) }}
+                </button>
+              </div>
+              <div v-show="prefOpen[g.id]" class="side-group s-kids">
+                <button
+                  v-for="c in prefKids(g)"
+                  :key="c.id"
+                  type="button"
+                  class="side-i"
+                  :class="{ on: prefsTab === c.id }"
+                  @click="scrollPrefsTo(c.id)"
+                >
+                  <span class="side-label">{{ t(c.label) }}</span>
+                </button>
+              </div>
+            </div>
+            </div>
           </nav>
-          <!-- 滚动容器：左侧 tab 点一下滚到对应分组；滚动时高亮跟着走（scroll spy） -->
+          <!-- 滚动容器：左侧树点一下滚到对应块；滚动时高亮跟着走（scroll spy） -->
           <div ref="prefsPanes" class="s-panes" @scroll.passive="onPrefsScroll">
-        <div class="s-sec" data-group="look">
+        <div class="s-sec" data-group="look" data-sec="look-lang">
           <div class="s-h">{{ t('prefs.language') }}</div>
           <div class="zoom-row">
             <!-- 语言名永远用该语言自己的写法，否则看不懂自己在选什么 -->
@@ -6415,7 +6825,7 @@ onBeforeUnmount(() => {
           <p class="faint tiny">{{ t('prefs.languageNote') }}</p>
         </div>
 
-        <div class="s-sec" data-group="look">
+        <div class="s-sec" data-group="look" data-sec="look-theme">
           <div class="s-h">{{ t('prefs.appearance') }}</div>
           <div class="zoom-row">
             <button class="chip" :class="{ on: themeMode === 'dark' }" @click="setThemeMode('dark')">{{ t('prefs.dark') }}</button>
@@ -6473,9 +6883,129 @@ onBeforeUnmount(() => {
               <span class="unit">px</span>
             </div>
           </div>
+          <div class="inset-block">
+            <div class="s-sub">{{ t('prefs.sideWeight') }}</div>
+            <p class="faint tiny">{{ t('prefs.sideWeightNote') }}</p>
+            <div class="zoom-row">
+              <button type="button" class="chip" :class="{ on: sideWeight === 'dim' }" @click="applySideWeight('dim')">{{ t('prefs.sideWeightDim') }}</button>
+              <button type="button" class="chip" :class="{ on: sideWeight === 'solid' }" @click="applySideWeight('solid')">{{ t('prefs.sideWeightSolid') }}</button>
+            </div>
+          </div>
         </div>
 
-        <div class="s-sec" data-group="look">
+        <div class="s-sec" data-group="look" data-sec="look-scroll">
+          <div class="s-h">{{ t('prefs.scrollbar') }}</div>
+          <p class="faint tiny">{{ t('prefs.scrollbarNote') }}</p>
+          <p class="faint tiny">{{ t('prefs.scrollbarSave') }}</p>
+          <div class="zoom-row">
+            <button
+              v-for="m in SB_MODES"
+              :key="m.id"
+              type="button"
+              class="chip"
+              :class="{ on: scrollbarPref.mode === m.id }"
+              @click="setScrollbar({ mode: m.id })"
+            >
+              {{ t(m.key) }}
+            </button>
+          </div>
+          <div v-if="scrollbarPref.mode === 'hidden'" class="sb-sub">
+            <label class="pref-row">
+              <input
+                type="checkbox"
+                :checked="scrollbarPref.near"
+                @change="setScrollbar({ near: ($event.target as HTMLInputElement).checked })"
+              />
+              {{ t('prefs.sbNear') }}
+            </label>
+            <label class="pref-row">
+              <input
+                type="checkbox"
+                :checked="scrollbarPref.scroll"
+                @change="setScrollbar({ scroll: ($event.target as HTMLInputElement).checked })"
+              />
+              {{ t('prefs.sbScroll') }}
+            </label>
+            <p class="faint tiny">{{ t('prefs.sbHiddenNote') }}</p>
+          </div>
+          <div class="inset-block">
+            <div class="s-sub">{{ t('prefs.sbThin') }}</div>
+            <p class="faint tiny">{{ t('prefs.sbThinNote') }}</p>
+            <div class="inset-row">
+              <input
+                class="inset-num"
+                type="number"
+                min="1"
+                max="16"
+                step="1"
+                :value="scrollbarPref.thin"
+                @change="setScrollbar({ thin: Number(($event.target as HTMLInputElement).value) })"
+              />
+              <span class="unit">px</span>
+            </div>
+          </div>
+          <div class="inset-block">
+            <label class="pref-row">
+              <input
+                type="checkbox"
+                :checked="scrollbarPref.grow"
+                @change="setScrollbar({ grow: ($event.target as HTMLInputElement).checked })"
+              />
+              {{ t('prefs.sbGrow') }}
+            </label>
+            <div class="sb-sub" :class="{ off: !scrollbarPref.grow }">
+              <div class="s-sub">{{ t('prefs.sbScale') }}</div>
+              <p class="faint tiny">{{ t('prefs.sbScaleNote') }}</p>
+              <div class="inset-row">
+                <input
+                  class="inset-num"
+                  type="number"
+                  min="1"
+                  max="8"
+                  step="0.1"
+                  :value="scrollbarPref.scale.toFixed(1)"
+                  @change="setScrollbar({ scale: Number(($event.target as HTMLInputElement).value) })"
+                />
+                <span class="unit">×</span>
+                <span class="faint tiny sb-scale-px">{{ t('prefs.sbScalePx', { px: scrollbarHotPx(scrollbarPref.thin, scrollbarPref.scale).toFixed(1) }) }}</span>
+              </div>
+            </div>
+          </div>
+          <div class="inset-block">
+            <div class="s-sub">{{ t('prefs.sbLeave') }}</div>
+            <p class="faint tiny">{{ t('prefs.sbLeaveNote') }}</p>
+            <div class="inset-row">
+              <input
+                class="inset-num ms"
+                type="number"
+                min="0"
+                max="3000"
+                step="1"
+                :value="scrollbarPref.leaveMs"
+                @change="setScrollbar({ leaveMs: Number(($event.target as HTMLInputElement).value) })"
+              />
+              <span class="unit">{{ t('prefs.sbMs') }}</span>
+            </div>
+          </div>
+          <div class="inset-block">
+            <div class="s-sub">{{ t('prefs.sbScrollHold') }}</div>
+            <p class="faint tiny">{{ t('prefs.sbScrollHoldNote') }}</p>
+            <div class="inset-row">
+              <input
+                class="inset-num ms"
+                type="number"
+                min="0"
+                max="5000"
+                step="1"
+                :value="scrollbarPref.scrollMs"
+                @change="setScrollbar({ scrollMs: Number(($event.target as HTMLInputElement).value) })"
+              />
+              <span class="unit">{{ t('prefs.sbMs') }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="s-sec" data-group="look" data-sec="look-zoom">
           <div class="s-h">{{ t('prefs.zoom') }} <span class="num faint">{{ Math.round(uiZoom * 100) }}%</span></div>
           <p class="faint tiny">{{ t('prefs.zoomNote') }}</p>
           <div class="zoom-row">
@@ -6491,7 +7021,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="s-sec" data-group="look">
+        <div class="s-sec" data-group="look" data-sec="look-font">
           <div class="s-h">{{ t('prefs.font') }}</div>
           <div class="zoom-row">
             <button class="chip" data-ui-font="ui" :class="{ on: uiFont === 'ui' }" @click="applyFont('ui')">{{ t('prefs.fontUI') }}</button>
@@ -6508,7 +7038,7 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
-        <div class="s-sec" data-group="look">
+        <div class="s-sec" data-group="look" data-sec="look-tpl">
           <div class="s-h">{{ t('prefs.tplFont') }}</div>
           <p class="faint tiny">{{ t(tplFontNoteKey) }}</p>
           <div class="zoom-row">
@@ -6521,7 +7051,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div v-if="locale !== 'en'" class="s-sec" data-group="look">
+        <div v-if="locale !== 'en'" class="s-sec" data-group="look" data-sec="look-numeral">
           <div class="s-h">{{ t('prefs.numeral') }}</div>
           <div class="zoom-row">
             <button class="chip" :class="{ on: numeralStyle === 'han' }" @click="applyNumeralStyle('han')">
@@ -6534,7 +7064,7 @@ onBeforeUnmount(() => {
           <p class="faint tiny">{{ t('prefs.numeralNote') }}</p>
         </div>
 
-        <div class="s-sec" data-group="search">
+        <div class="s-sec" data-group="search" data-sec="search-scope">
           <div class="s-h">{{ t('prefs.search') }}</div>
           <p class="faint tiny">{{ t('prefs.searchNote') }}</p>
           <label class="pref-row">
@@ -6547,7 +7077,7 @@ onBeforeUnmount(() => {
           </label>
         </div>
 
-        <div class="s-sec" data-group="edit">
+        <div class="s-sec" data-group="edit" data-sec="edit-follow">
           <div class="s-h">{{ t('prefs.followSel') }}</div>
           <p class="faint tiny">{{ t('prefs.followSelNote') }}</p>
           <div class="zoom-row">
@@ -6563,7 +7093,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="s-sec" data-group="edit">
+        <div class="s-sec" data-group="edit" data-sec="edit-feel">
           <div class="s-h">{{ t('prefs.gridFeel') }}</div>
           <p class="faint tiny">{{ t('prefs.gridFeelNote') }}</p>
           <label class="pref-row">
@@ -6616,7 +7146,7 @@ onBeforeUnmount(() => {
           <p class="faint tiny">{{ t('prefs.sposobinAutofillNote') }}</p>
         </div>
 
-        <div class="s-sec" data-group="edit">
+        <div class="s-sec" data-group="edit" data-sec="edit-undo">
           <div class="s-h">{{ t('prefs.undo') }}</div>
           <label class="pref-row">
             <input
@@ -6643,7 +7173,7 @@ onBeforeUnmount(() => {
           <p class="faint tiny">{{ t('prefs.undoNote') }}</p>
         </div>
 
-        <div class="s-sec" data-group="edit">
+        <div class="s-sec" data-group="edit" data-sec="edit-figure">
           <div class="s-h">{{ t('prefs.figure') }}</div>
           <p class="faint tiny">{{ t('prefs.figureNote') }}</p>
           <div class="zoom-row">
@@ -6659,7 +7189,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="s-sec" data-group="edit">
+        <div class="s-sec" data-group="edit" data-sec="edit-tpl">
           <div class="s-h">{{ t('prefs.templates') }}</div>
           <p class="faint tiny">{{ t('prefs.templatesNote') }}</p>
 
@@ -6726,7 +7256,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="s-sec" data-group="play">
+        <div class="s-sec" data-group="play" data-sec="play-step">
           <div class="s-h">{{ t('prefs.step') }}</div>
           <p class="faint tiny">{{ t('prefs.stepNote') }}</p>
           <div class="inset-row">
@@ -6829,7 +7359,7 @@ onBeforeUnmount(() => {
           <p class="faint tiny">{{ t('prefs.scrubNoAudio') }}</p>
         </div>
 
-        <div class="s-sec" data-group="play">
+        <div class="s-sec" data-group="play" data-sec="play-click">
           <div class="s-h">{{ t('prefs.versionClick') }}</div>
           <p class="faint tiny">{{ t('prefs.versionClickNote') }}</p>
           <div class="zoom-row">
@@ -6845,7 +7375,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="s-sec" data-group="play">
+        <div class="s-sec" data-group="play" data-sec="play-wave">
           <div class="s-h">{{ t('prefs.waveCache') }}</div>
           <p class="faint tiny">{{ t('prefs.waveCacheNote') }}</p>
           <div class="zoom-row">
@@ -6868,7 +7398,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="s-sec" data-group="play">
+        <div class="s-sec" data-group="play" data-sec="play-lyrics">
           <div class="s-h">{{ t('prefs.lyrics') }}</div>
           <p class="faint tiny">{{ t('prefs.lyricsNote') }}</p>
           <label class="pref-row">
@@ -6884,7 +7414,7 @@ onBeforeUnmount(() => {
           <button class="chip" style="margin-top:6px" @click="api.win.openLyrics()">{{ t('prefs.lyricsOpen') }}</button>
         </div>
 
-        <div class="s-sec" data-group="play">
+        <div class="s-sec" data-group="play" data-sec="play-desktop">
           <div class="s-h">{{ t('prefs.desktopLyrics') }}</div>
           <p class="faint tiny">{{ t('prefs.desktopLyricsNote') }}</p>
           <label class="pref-row"><input type="checkbox" v-model="desktopEnable" @change="syncDesktopEnable" /> {{ t('prefs.desktopEnable') }}</label>
@@ -6904,7 +7434,7 @@ onBeforeUnmount(() => {
           </template>
         </div>
 
-        <div class="s-sec" data-group="win">
+        <div class="s-sec" data-group="win" data-sec="win-child">
           <div class="s-h">{{ t('prefs.childWins') }}</div>
           <label class="pref-row">
             <input
@@ -6920,7 +7450,7 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 启动配置：外置 config.json。选项里改会立刻写盘；手改文件则重启生效。 -->
-        <div class="s-sec" data-group="win" data-config="startup">
+        <div class="s-sec" data-group="win" data-sec="win-config" data-config="startup">
           <div class="s-h">{{ t('prefs.startupConfig') }}</div>
           <p class="faint tiny">{{ t('prefs.startupConfigNote') }}</p>
           <label class="pref-row">
@@ -6942,6 +7472,9 @@ onBeforeUnmount(() => {
             {{ t('prefs.configParseError', { err: configParseError }) }}
           </p>
           <p v-else-if="configError" class="faint tiny" style="color: var(--warn)">{{ configError }}</p>
+        </div>
+        <div v-if="factoryDev" class="s-sec factory-sec" data-sec="factory">
+          <FactoryDefaults :snapshot="factorySnapshot" />
         </div>
           </div>
         </div>
@@ -7308,7 +7841,8 @@ body.resizing .vsplit::after { opacity: 0.9; }
 
 /* 侧边栏外观配置 - 涉及 松紧、缩进、圆角*/
 
-.sidebar {
+.sidebar,
+.s-nav {
   /*
    *   --side-inset-l 内容距侧栏左缘（chevron 的起点也在这里）。嫌挤就加大。
    *   --side-inset-r 内容距侧栏右缘。和左边是两个数，故意不联动 ——
@@ -7340,7 +7874,8 @@ body.resizing .vsplit::after { opacity: 0.9; }
    */
   --side-hover: color-mix(in srgb, var(--surface-2) 70%, transparent);
   --side-extend: calc(var(--side-rail) + var(--side-gap) + 1px - var(--side-pill));
-
+}
+.sidebar {
   position: relative;
   z-index: 2; /* 凸起的投影要压在中间内容之上，才有"叠起来"的感觉 */
   border-right: 1px solid var(--line-strong);
@@ -7390,7 +7925,7 @@ body.resizing .vsplit::after { opacity: 0.9; }
  * 视觉上就不再是「挂在那个角上」了（用户原话：偏到十万八千里）。
  */
 .side-group {
-  /* 伪元素要拿它当定位祖先：`left: 0` = padding box 左缘 = 树线该在的位置 */
+  /* 伪元素要拿它当定位祖先。线从这条边起算，再按 --rail-snap 拨到物理像素。 */
   position: relative;
   margin: 1px var(--side-inset-r) 5px var(--side-rail);
   /* +1px 是给树线让出的位置（原来由 border-left 占着），文字起点保持不变 */
@@ -7405,16 +7940,17 @@ body.resizing .vsplit::after { opacity: 0.9; }
  * 线的颜色永远等于 `--line`。唯一的例外是**选中那一条**：它按方案 E 抬到 2，压在线之上
  * （见 `.side-group > .side-i.on`）—— 那是刻意的，不是漏掉的。
  *
- * `left: 0` 落在 padding box 的左缘（border 已去掉），正是原来那条 border 的位置；
- * `pointer-events: none` 让它不吃点击（1px 宽，但没必要挡着行）。
+ * `left` 用 --rail-snap 拨到最近的物理像素（0 就是 padding box 左缘，原来 border 的位置），
+ * 宽度是 1 个物理像素（1px / dpr）。
+ * 不要用 transform 去拨：平移会把这条 1px 线糊开，主界面就比选项树粗。
  */
 .side-group::before {
   content: '';
   position: absolute;
-  left: 0;
+  left: var(--rail-snap, 0px);
   top: 0;
   bottom: 0;
-  width: 1px;
+  width: calc(1px / var(--dpr, 1));
   background: var(--line);
   z-index: 1;
   pointer-events: none;
@@ -7457,6 +7993,13 @@ body.resizing .vsplit::after { opacity: 0.9; }
  */
 .side-group > .side-i.on { position: relative; z-index: 2; }
 .side-i em { font-style: normal; color: var(--text-faint); }
+/* 对调虚实：父级改实、子级改虚。字号和缩进不动，只换颜色。选中项仍是实字。 */
+html[data-side-weight="solid"] .side-h { color: var(--text); }
+html[data-side-weight="solid"] .side-i,
+html[data-side-weight="solid"] .side-row { color: var(--text-faint); }
+html[data-side-weight="solid"] .side-i:hover,
+html[data-side-weight="solid"] .side-i.on,
+html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 /* 列表名可能很长：让名字吃掉剩余宽度并省略，条数永远贴在右边 */
 .side-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 就地改名：与条目同高，边框一亮就知道在编辑 */
@@ -7624,15 +8167,18 @@ body.resizing .vsplit::after { opacity: 0.9; }
 .d-head .subtitle {
   margin: 0 0 4px; font-size: 11px; color: var(--text-dim); line-height: 1.45;
 }
-.d-head .alias-line { color: var(--text-faint); margin-top: 2px; }
-.d-head .alias-line .k { color: var(--text-dim); }
-/* 时期单独一行：它不属于「标签：值」那套，别和别名挤在一句里 */
-.d-period { color: var(--text-faint); margin-bottom: 2px; }
-/* 流派同理：与时期并列，但一个是时间轴、一个是写法与来源 */
-.d-genre { color: var(--text-faint); font-size: 11px; margin-bottom: 2px; position: relative; }
-.d-album { color: var(--text-faint); font-size: 11px; margin-bottom: 2px; }
-/* 专辑序号：跟专辑同一行的排版，只是值短、可以右对齐着看 */
-.d-album-no { color: var(--text-faint); font-size: 11px; margin-bottom: 2px; display: flex; align-items: baseline; gap: 5px; }
+/* 标题下这几行都是「键：值」。键用同一档暗色（--text-faint），别名以前单独写成 --text-dim，深色里会比专辑序号亮一截。 */
+.d-head .d-kv {
+  color: var(--text-faint);
+  font-size: 11px;
+  margin: 0 0 2px;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.d-head .d-kv > .k { color: var(--text-faint); flex: none; }
+.d-head .d-kv-v { position: relative; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.d-head .alias-line { margin-top: 2px; }
 .d-album-no .edit-input { width: 58px; height: 18px; padding: 0 4px; font-size: 11px; }
 
 /* 封面：缩略图 + 占位 */
@@ -8114,9 +8660,11 @@ html[lang='en'] .k::after { content: ': '; }
 .modal h3 { margin: 0 0 6px; font-size: 13px; font-weight: 500; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
 
-/* 设置面板：左边一条 tab + 右边滚动区。600px = 104(tab) + 12(gap) + 约 460(内容)，
-   内容区宽度和以前一样，只是不再被整体滚动拖走。 */
-.settings { width: 600px; overflow: hidden; }
+/* 设置面板：左边一棵和主侧栏同一套缩进的树 + 右边滚动区。
+   左内边距必须是 0。树的位置只认 --side-inset-l / -r；
+   弹窗原来的 16px 会再垫一层，选项树就比主侧栏更靠里。标题自己留那 16px。 */
+.settings { width: 760px; max-width: calc(100vw - 48px); overflow: hidden; padding-left: 0; }
+.settings > .s-head { padding-left: 16px; }
 /* ---- 标题模板预设：名字 + 作用域 + 一行高亮模板；编辑器在下方 ----
    字体只有一份：`--tpl-font`（选项 → 外观）。预设列表、模板编辑器、候选预览
    全都读它，换字体时三处一起变 —— 用户 2026-11-23 明确要求「两块统一」。 */
@@ -8183,17 +8731,44 @@ html[lang='en'] .k::after { content: ': '; }
 .tpl-var em { font-style: normal; }
 .s-body { display: flex; gap: 12px; min-height: 0; }
 .s-nav {
-  flex: 0 0 104px;
-  display: flex; flex-direction: column; gap: 1px;
-  padding-top: 2px;
+  flex: 0 0 232px;
+  max-height: 62vh;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  padding: 2px 0 8px;
 }
-.s-nav button {
-  text-align: left; padding: 5px 8px; border-radius: 4px;
-  font-size: 11.5px; color: var(--text-dim);
-  background: none; border: 0; font-family: inherit; cursor: pointer;
+.s-nav-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.s-find {
+  flex: none;
+  margin: 2px var(--side-inset-r) 14px var(--side-inset-l);
+  background: var(--surface);
 }
-.s-nav button:hover { background: var(--surface-2); color: var(--text); }
-.s-nav button.on { background: var(--sel-bg); color: var(--text); }
+.s-find .side-search-input { width: 100%; height: 22px; box-sizing: border-box; }
+.s-find-empty { margin: 4px 0 0; }
+.s-nav .side-h.here { color: var(--text-dim); }
+html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
+.s-twist {
+  flex: none; width: 10px; height: 10px; padding: 0;
+  display: grid; place-items: center;
+  background: none; border: 0; cursor: pointer; color: inherit;
+}
+.s-nav .side-title {
+  background: none; border: 0; padding: 0;
+  font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit;
+  cursor: pointer; text-align: left;
+}
+.s-nav .side-i { font-family: inherit; cursor: pointer; }
+.sb-sub {
+  margin: 8px 0 0 2px;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--line);
+}
+/* 变粗关掉时数值还改得了，只是变灰。不用 disabled，否则输入框不能改。 */
+.sb-sub.off .inset-num,
+.sb-sub.off .unit,
+.sb-sub.off .sb-scale-px { color: var(--text-dim); }
 /* position: relative 是给 scroll spy 用的：子块 offsetTop 相对它算 */
 .s-panes {
   position: relative;
@@ -8205,6 +8780,7 @@ html[lang='en'] .k::after { content: ': '; }
 .s-head h3 { margin: 0; }
 .s-sec { padding: 10px 0; border-top: 1px solid var(--line); }
 .s-sec:first-of-type { border-top: 0; }
+.factory-sec { margin-top: 28px; }
 .s-h {
   display: flex; align-items: center; gap: 6px;
   font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase;
@@ -8239,6 +8815,7 @@ html[lang='en'] .k::after { content: ': '; }
   border: 1px solid var(--line); border-radius: 4px;
 }
 .inset-num:focus { outline: none; border-color: var(--accent); }
+.inset-num.ms { width: 88px; }
 .inset-row .unit { color: var(--text-faint); margin-right: 10px; flex: none; white-space: nowrap; }
 
 /* 选项面板：行内开关与滑块 */
@@ -8566,4 +9143,8 @@ html[lang='en'] .k::after { content: ': '; }
 
 <style>
 html.drop-on #slim-layer { visibility: hidden; }
+/* 选项搜索：直角的半透明主题色块，不改字色、不加圆角 */
+::highlight(prefs-hit) {
+  background-color: color-mix(in srgb, var(--accent) 34%, transparent);
+}
 </style>

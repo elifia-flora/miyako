@@ -6,24 +6,27 @@
  * 所以这里把原生条的**视觉**藏起来（只留它占的 10px 槽位，布局一点不动），
  * 在上面用 fixed 层画自己的条：
  *
- *   常态   视觉 4px（细），热区 20px
- *   hover  视觉展开到 20px（5 倍），transition 200ms
+ *   常态   视觉宽度在选项里（默认 4px）
+ *   hover  热区和变粗后的宽度都是细条 × 倍率（默认 5，也就是 20px）。变粗可以关掉，热区仍在
  *
  * 懒挂载：不在启动时遍历整棵树，而是鼠标**第一次进入**某个可滚动容器时挂上去。
  * 滚轮必然伴随指针移动，所以不会有「滚了但没条」的情况；而弹窗、词表编辑器
  * 这些按需渲染出来的容器也能自动覆盖，不用维护一张选择器清单。
  */
-import { scrollForThumbDelta, thumbMetrics, thumbOffset } from '@shared/scrollbar.js';
+import {
+  defaultScrollbar,
+  normalizeScrollbar,
+  scrollbarHotPx,
+  scrollForThumbDelta,
+  thumbMetrics,
+  thumbOffset,
+} from '@shared/scrollbar.js';
 
 /**
- * 热区宽度（也是 hover 展开后的视觉宽度）。常态的 4px 写在 CSS 里。
- *
- * 4 → 20 是 **5 倍**：试过 12px（3 倍），用户反馈「还是差一点」——
- * 4px 的细条要瞄准 12px 内的窄缝，手一抖就滑出去了。
- * 代价是热区向内容侧多盖 10px（原生滚动条槽只有 10px 宽），
- * 点那里会落到滚动条而不是内容上；表格文字不会贴到那么右，实测没有误触。
+ * 热区宽度。变粗开着时，也是展开后的视觉宽度。
+ * 细条宽度和倍率都在选项里（默认 4 × 5 = 20px）。
  */
-const HOT = 20;
+let hot = scrollbarHotPx(4, 5);
 /** 轨道两端留白：滑块到头时不贴死在圆角上 */
 const PAD = 4;
 
@@ -67,13 +70,165 @@ function ensureLayer(): HTMLDivElement {
 }
 
 /**
- * 全屏遮罩（弹窗 / 选项面板）开着的时候，背景那些条要藏起来 ——
- * 它们在最上层，会像浮在弹窗边上，看着像没关干净。
+ * 全屏遮罩开着的时候，遮罩**后面**的条要藏起来。
+ * 自绘条在 z-index 9000，高于弹窗，留着会浮在弹窗边上。
+ * 最上面那张遮罩自己的滚动区要留着，否则选项面板里永远看不见条。
  */
 function underModal(el: HTMLElement): boolean {
-  const mask = document.querySelector('.modal-mask');
-  if (!mask) return false;
-  return mask.contains(el);
+  const masks = document.querySelectorAll('.modal-mask');
+  if (!masks.length) return false;
+  let top: Element = masks[0];
+  let z = Number(getComputedStyle(top).zIndex) || 0;
+  for (let i = 1; i < masks.length; i += 1) {
+    const mz = Number(getComputedStyle(masks[i]).zIndex) || 0;
+    if (mz >= z) {
+      top = masks[i];
+      z = mz;
+    }
+  }
+  return !top.contains(el);
+}
+
+type SbPref = {
+  mode: 'always' | 'panel' | 'hidden' | 'never';
+  near: boolean;
+  scroll: boolean;
+  scale: number;
+  thin: number;
+  grow: boolean;
+  leaveMs: number;
+  scrollMs: number;
+};
+let pref: SbPref = defaultScrollbar();
+let hotInst: Inst | null = null;
+const flashTimers = new WeakMap<Inst, number>();
+/** 悬停面板：指针已经离开，等 leaveMs 再收起。回来了就取消。 */
+const leaveTimers = new WeakMap<Inst, number>();
+
+function applyDataset() {
+  const root = document.documentElement;
+  root.dataset.sb = pref.mode;
+  root.dataset.sbNear = pref.mode === 'hidden' && pref.near ? '1' : '0';
+  root.dataset.sbGrow = pref.grow ? '1' : '0';
+  hot = scrollbarHotPx(pref.thin, pref.scale);
+  root.style.setProperty('--sb-thin', `${pref.thin}px`);
+  root.style.setProperty('--sb-hot', `${hot}px`);
+  root.style.setProperty('--sb-leave', `${pref.leaveMs}ms`);
+}
+
+function clearShown(inst: Inst) {
+  inst.v.track.classList.remove('show');
+  inst.h.track.classList.remove('show');
+}
+
+function markShown(inst: Inst) {
+  inst.v.track.classList.add('show');
+  inst.h.track.classList.add('show');
+}
+
+function clearLeave(inst: Inst) {
+  const prev = leaveTimers.get(inst);
+  if (prev) window.clearTimeout(prev);
+  leaveTimers.delete(inst);
+}
+
+function clearHot() {
+  if (!hotInst) return;
+  clearLeave(hotInst);
+  clearShown(hotInst);
+  hotInst = null;
+}
+
+function setHot(inst: Inst) {
+  clearLeave(inst);
+  if (hotInst && hotInst !== inst) clearShown(hotInst);
+  hotInst = inst;
+  markShown(inst);
+}
+
+function dropLinger(inst: Inst) {
+  inst.v.track.classList.remove('linger');
+  inst.h.track.classList.remove('linger');
+}
+
+/** 靠近才显示：指针还在热区，或刚离开、还没到 leaveMs。 */
+function markLinger(inst: Inst) {
+  clearLeave(inst);
+  inst.v.track.classList.add('linger');
+  inst.h.track.classList.add('linger');
+}
+
+/** 变细动画时长，须与 tokens.css 里 width 的 200ms 相同。先变细，再淡出。 */
+const SHRINK_MS = 200;
+
+/**
+ * 离开后再等多久才允许消失。
+ * 变粗开着时要多等一次收缩：CSS 在 leaveMs 后才开始变细，200ms 后才细完。
+ * 这段时间里条还在，圆角也一直是胶囊，不能和淡出叠在一起。
+ */
+function hideAfterThin() {
+  return pref.leaveMs + (pref.grow ? SHRINK_MS : 0);
+}
+
+/** 离开热区后先变细，细完才去掉 .linger。变细本身由 CSS 的 --sb-leave 延迟。 */
+function scheduleUnlinger(inst: Inst) {
+  clearLeave(inst);
+  const wait = hideAfterThin();
+  if (wait <= 0) {
+    dropLinger(inst);
+    return;
+  }
+  leaveTimers.set(
+    inst,
+    window.setTimeout(() => {
+      leaveTimers.delete(inst);
+      dropLinger(inst);
+    }, wait),
+  );
+}
+
+/** 离开面板后先等变细，再收起。已经是细条时不再多等那 200ms。 */
+function scheduleUnhot(inst: Inst) {
+  clearLeave(inst);
+  const wait = hideAfterThin();
+  if (wait <= 0) {
+    if (hotInst === inst) clearHot();
+    return;
+  }
+  leaveTimers.set(
+    inst,
+    window.setTimeout(() => {
+      leaveTimers.delete(inst);
+      if (hotInst === inst) clearHot();
+    }, wait),
+  );
+}
+
+function ownsTrack(inst: Inst, node: Node | null): boolean {
+  if (!node) return false;
+  return inst.v.track.contains(node) || inst.h.track.contains(node);
+}
+
+function instOfTrack(node: EventTarget | null): Inst | null {
+  if (!(node instanceof Node)) return null;
+  for (const inst of insts.values()) {
+    if (ownsTrack(inst, node)) return inst;
+  }
+  return null;
+}
+
+/** 滚动时露出来，停下 scrollMs（默认 0.8 秒）后再收 */
+function flash(inst: Inst) {
+  markShown(inst);
+  const prev = flashTimers.get(inst);
+  if (prev) window.clearTimeout(prev);
+  flashTimers.set(
+    inst,
+    window.setTimeout(() => {
+      if (hotInst === inst && pref.mode === 'panel') return;
+      clearShown(inst);
+    }, pref.scrollMs),
+  );
 }
 
 function updateThumb(inst: Inst, axis: Axis) {
@@ -99,7 +254,7 @@ function layoutBar(inst: Inst, axis: Axis) {
   const bar = axis === 'y' ? inst.v : inst.h;
   const vertical = axis === 'y';
 
-  if (!el.isConnected || underModal(el)) {
+  if (!el.isConnected || pref.mode === 'never' || underModal(el)) {
     bar.track.style.display = 'none';
     return;
   }
@@ -128,15 +283,15 @@ function layoutBar(inst: Inst, axis: Axis) {
   const t = bar.track.style;
   if (vertical) {
     t.top = `${Math.round(rect.top + PAD)}px`;
-    t.left = `${Math.round(rect.right - HOT)}px`;
+    t.left = `${Math.round(rect.right - hot)}px`;
     t.height = `${trackLen}px`;
-    t.width = `${HOT}px`;
+    t.width = `${hot}px`;
     bar.thumb.style.height = `${m.len}px`;
   } else {
-    t.top = `${Math.round(rect.bottom - HOT)}px`;
+    t.top = `${Math.round(rect.bottom - hot)}px`;
     t.left = `${Math.round(rect.left + PAD)}px`;
     t.width = `${trackLen}px`;
-    t.height = `${HOT}px`;
+    t.height = `${hot}px`;
     bar.thumb.style.width = `${m.len}px`;
   }
   updateThumb(inst, axis);
@@ -259,22 +414,127 @@ function scrollerOf(node: EventTarget | null): HTMLElement | null {
 
 let lateTarget: EventTarget | null = null;
 let tickTimer = 0;
+let tickN = 0;
+let scanTimer = 0;
+let mo: MutationObserver | null = null;
+
+function isScroller(el: HTMLElement): boolean {
+  if (el.id === 'slim-layer' || el.classList.contains('slim-track') || el.classList.contains('slim-thumb')) return false;
+  if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return false;
+  const cs = getComputedStyle(el);
+  const oy = cs.overflowY === 'auto' || cs.overflowY === 'scroll';
+  const ox = cs.overflowX === 'auto' || cs.overflowX === 'scroll';
+  return (oy && el.scrollHeight > el.clientHeight + 1) || (ox && el.scrollWidth > el.clientWidth + 1);
+}
+
+/** 永远展示不能等鼠标进来才挂条。先用尺寸筛，只有真的溢出才读样式。 */
+function scanAll() {
+  if (pref.mode !== 'always' || !document.body) return;
+  const nodes = document.body.getElementsByTagName('*');
+  const n = Math.min(nodes.length, 12000);
+  for (let i = 0; i < n; i += 1) {
+    const el = nodes[i];
+    if (el instanceof HTMLElement && isScroller(el)) attach(el);
+  }
+}
+
+function scheduleScan() {
+  if (pref.mode !== 'always') return;
+  if (scanTimer) return;
+  scanTimer = window.setTimeout(() => {
+    scanTimer = 0;
+    scanAll();
+  }, 80);
+}
+
+/** 选项或 config.json 改了显隐。每个窗口都走这里。 */
+export function applyScrollbarPref(raw: unknown) {
+  pref = normalizeScrollbar(raw);
+  applyDataset();
+  if (pref.mode !== 'panel') clearHot();
+  if (pref.mode !== 'hidden' || !pref.scroll) {
+    for (const inst of insts.values()) clearShown(inst);
+  }
+  if (pref.mode !== 'hidden' || !pref.near) {
+    for (const inst of insts.values()) {
+      clearLeave(inst);
+      dropLinger(inst);
+    }
+  }
+  if (pref.mode === 'always') scheduleScan();
+  for (const inst of insts.values()) {
+    layoutBar(inst, 'y');
+    layoutBar(inst, 'x');
+  }
+}
 
 export function installSlimScroll() {
   if (typeof window === 'undefined') return () => undefined;
   ensureLayer();
+  applyScrollbarPref(defaultScrollbar());
 
-  // 懒挂载：目标变了才向上找，否则每次 pointerover 都要算样式
+  const api = (window as any).api;
+  const offScrollbar = api?.config?.onScrollbar?.((next: unknown) => applyScrollbarPref(next));
+  api?.config
+    ?.get?.()
+    .then((cfg: any) => applyScrollbarPref(cfg?.scrollbar))
+    .catch(() => undefined);
+
+  // 懒挂载：非「永远展示」时，鼠标进来再挂。永远展示另外靠 scan。
   document.addEventListener(
     'pointerover',
     (e) => {
+      if (pref.mode === 'never') return;
+      const via = instOfTrack(e.target);
+      if (via && pref.mode === 'hidden' && pref.near) markLinger(via);
+      if (pref.mode === 'panel' && via) {
+        setHot(via);
+        return;
+      }
       if (e.target === lateTarget) return;
       lateTarget = e.target;
       const el = scrollerOf(e.target);
-      if (el) attach(el);
+      if (!el) return;
+      const inst = attach(el);
+      if (inst && pref.mode === 'panel') setHot(inst);
     },
     { passive: true }
   );
+
+  document.addEventListener(
+    'pointerout',
+    (e) => {
+      if (pref.mode === 'hidden' && pref.near) {
+        const via = instOfTrack(e.target);
+        const rel = e.relatedTarget;
+        if (via && !(rel instanceof Node && ownsTrack(via, rel))) scheduleUnlinger(via);
+      }
+      if (pref.mode !== 'panel' || !hotInst) return;
+      const rel = e.relatedTarget;
+      if (rel instanceof Node && (hotInst.el.contains(rel) || ownsTrack(hotInst, rel))) return;
+      if (e.target instanceof Node && !hotInst.el.contains(e.target) && !ownsTrack(hotInst, e.target)) return;
+      scheduleUnhot(hotInst);
+    },
+    { passive: true },
+  );
+
+  document.addEventListener(
+    'scroll',
+    (e) => {
+      if (pref.mode !== 'hidden' || !pref.scroll) return;
+      const el = e.target;
+      if (!(el instanceof HTMLElement)) return;
+      const inst = attach(el);
+      if (inst) flash(inst);
+    },
+    true,
+  );
+
+  if (typeof MutationObserver !== 'undefined') {
+    mo = new MutationObserver(() => scheduleScan());
+    mo.observe(document.body, { childList: true, subtree: true });
+  }
+  scheduleScan();
 
   /**
    * 定时兜底（400ms）：容器**位移**（拖面板、收起侧栏、改窗口大小）不会触发
@@ -284,6 +544,10 @@ export function installSlimScroll() {
   tickTimer = window.setInterval(() => {
     for (const [el, inst] of insts) {
       if (!el.isConnected) {
+        clearLeave(inst);
+        const pendingFlash = flashTimers.get(inst);
+        if (pendingFlash) window.clearTimeout(pendingFlash);
+        flashTimers.delete(inst);
         inst.v.track.remove();
         inst.h.track.remove();
         insts.delete(el);
@@ -292,9 +556,12 @@ export function installSlimScroll() {
       layoutBar(inst, 'y');
       layoutBar(inst, 'x');
     }
+    // 内容变长不一定有新节点（图片加载、行高变化）。永远展示时隔一会儿再扫一遍。
+    if (pref.mode === 'always' && !document.hidden && ++tickN % 3 === 0) scanAll();
   }, 400);
 
   window.addEventListener('resize', () => {
+    scheduleScan();
     for (const inst of insts.values()) {
       layoutBar(inst, 'y');
       layoutBar(inst, 'x');
@@ -302,8 +569,14 @@ export function installSlimScroll() {
   }, { passive: true });
 
   return () => {
+    offScrollbar?.();
+    mo?.disconnect();
+    if (scanTimer) window.clearTimeout(scanTimer);
     if (tickTimer) window.clearInterval(tickTimer);
     for (const inst of insts.values()) {
+      clearLeave(inst);
+      const pendingFlash = flashTimers.get(inst);
+      if (pendingFlash) window.clearTimeout(pendingFlash);
       inst.v.track.remove();
       inst.h.track.remove();
     }

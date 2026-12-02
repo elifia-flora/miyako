@@ -40,21 +40,67 @@ function syncScroll() {
   if (!ta || !mirror) return;
   mirror.scrollTop = ta.scrollTop;
   mirror.scrollLeft = ta.scrollLeft;
+  if (sug.value) placeSug();
 }
 
-/** 按 textarea 的屏幕位置摆候选：贴着下沿，装不下就往上翻 */
+/**
+ * 光标在 textarea 里的屏幕坐标。
+ * 用一块和输入框同度量的隐藏层量「光标前的字」占到哪，不碰正在显示的镜像层。
+ */
+function caretBox(ta: HTMLTextAreaElement): { left: number; top: number; height: number } {
+  const cs = getComputedStyle(ta);
+  const mirror = document.createElement('div');
+  mirror.style.cssText = [
+    'position:fixed',
+    'left:0',
+    'top:0',
+    'visibility:hidden',
+    'pointer-events:none',
+    'white-space:pre-wrap',
+    'overflow-wrap:break-word',
+    'word-break:normal',
+    'box-sizing:border-box',
+    'border:0',
+    `width:${ta.clientWidth}px`,
+    `padding:${cs.padding}`,
+    `font:${cs.font}`,
+    `line-height:${cs.lineHeight}`,
+    `letter-spacing:${cs.letterSpacing}`,
+    `tab-size:${cs.tabSize}`,
+  ].join(';');
+  const caret = ta.selectionStart ?? 0;
+  mirror.textContent = ta.value.slice(0, caret);
+  const mark = document.createElement('span');
+  mark.textContent = '\u200b';
+  mirror.appendChild(mark);
+  document.body.appendChild(mirror);
+  const taRect = ta.getBoundingClientRect();
+  const markRect = mark.getBoundingClientRect();
+  const mirrorRect = mirror.getBoundingClientRect();
+  const left = taRect.left + (markRect.left - mirrorRect.left) - ta.scrollLeft;
+  const top = taRect.top + (markRect.top - mirrorRect.top) - ta.scrollTop;
+  const height = markRect.height || parseFloat(cs.lineHeight) || 20;
+  mirror.remove();
+  return { left, top, height };
+}
+
+/** 候选贴着光标下一行，不要贴整段输入框的底边；下面装不下就翻到这一行上面 */
 function placeSug() {
   const ta = taEl.value;
   if (!ta) return;
-  const r = ta.getBoundingClientRect();
-  const width = Math.min(Math.max(r.width, 200), 320);
-  const left = Math.max(4, Math.min(r.left, window.innerWidth - width - 4));
+  const box = ta.getBoundingClientRect();
+  const caret = caretBox(ta);
+  const width = Math.min(320, Math.max(200, box.width));
+  const left = Math.max(4, Math.min(caret.left, window.innerWidth - width - 4));
   const est = Math.min(200, (sug.value?.items.length ?? 0) * 26 + 8);
-  const below = window.innerHeight - r.bottom;
+  const lineTop = Math.min(Math.max(caret.top, box.top), box.bottom - Math.min(caret.height, box.height));
+  const lineBottom = Math.min(box.bottom, lineTop + caret.height);
+  const gap = 4;
+  const roomBelow = window.innerHeight - lineBottom;
   const top =
-    below < est + 8 && r.top > below
-      ? Math.max(4, r.top - est - 4)
-      : Math.min(window.innerHeight - 40, r.bottom + 3);
+    roomBelow < est + gap && lineTop > est + gap
+      ? Math.max(4, lineTop - est - gap)
+      : Math.min(window.innerHeight - 8, lineBottom + gap);
   sugPos.value = { left, top, width };
 }
 

@@ -45,10 +45,11 @@ data/atlas.db-journal
 # 本地文件保留（应用照常能跑），只是不再被 git 跟踪。
 # 曲库：默认全忽略（新建的曲目不会误进公开仓库），
 # 下面逐个放行「要随安装包发布的那几条」；.archive/ 永远不带。
+# 模板文件名里的 } 必须写成 [}]。裸 } 不是合法的通配，全仓库搜索会直接报错、什么都读不到。
 data/tracks/*
-!data/tracks/%Composer} - %form} %Number of the form} in %Key}, %Opus Number} (mwgqq146-xezlas1v0k).json
-!data/tracks/%Composer} - %form} %Number of the form} in %Key}, %Opus Number}.json
-!data/tracks/%Movement Number} %Sub-Type} - %Tempo Term} (mwesfdk7-ranwff17we).json
+!data/tracks/%Composer[}] - %form[}] %Number of the form[}] in %Key[}], %Opus Number[}] (mwgqq146-xezlas1v0k).json
+!data/tracks/%Composer[}] - %form[}] %Number of the form[}] in %Key[}], %Opus Number[}].json
+!data/tracks/%Movement Number[}] %Sub-Type[}] - %Tempo Term[}] (mwesfdk7-ranwff17we).json
 !data/tracks/The deepest nightmare of Sibyl.json
 !data/tracks/おとなの掟.json
 !data/tracks/未命名作品 (mwsx1sa7-4d9a7a14b8).json

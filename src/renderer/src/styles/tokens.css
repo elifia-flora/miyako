@@ -218,25 +218,54 @@ input:focus, textarea:focus {
 /* ---------- 自绘细滚动条（见 slimscroll.ts 顶部的说明） ---------- */
 #slim-layer { position: fixed; inset: 0; z-index: 9000; pointer-events: none; }
 
-.slim-track { position: fixed; pointer-events: auto; }
-/* 热区 20px = 常态细条 4px 的 5 倍（用户 2026-11-23 定的档） */
-.slim-track-v { width: 20px; }
-.slim-track-h { height: 20px; }
+/* 默认不吃点击。永远展示、靠近热区、以及 .show（悬停面板 / 正在滚）才接指针。 */
+.slim-track { position: fixed; pointer-events: none; }
+html[data-sb='always'] .slim-track,
+html[data-sb-near='1'] .slim-track,
+.slim-track.show { pointer-events: auto; }
+/* 热区 = 变粗后的宽度 = 细条 × 倍率。默认 4 × 5 = 20px。关掉变粗时热区仍是这个宽。 */
+.slim-track-v { width: var(--sb-hot, 20px); }
+.slim-track-h { height: var(--sb-hot, 20px); }
 
 .slim-thumb {
   position: absolute;
   background: var(--line-strong);
-  border-radius: 3px;
-  /* 常态 4px → hover 20px（= 5 倍），这就是用户要的「识别范围变大」 */
-  transition: width 200ms ease, height 200ms ease, background 200ms ease;
+  /* 始终用大圆角，缩回去才不会先变方。
+     宽度在 200ms 里从热区收回到 4px；若这时把圆角立刻改回 3px，
+     粗条只剩一点点圆角，看起来就是先变方、缩完才又圆。 */
+  border-radius: 999px;
+  opacity: 0;
+  /* 常态 4px → hover 时铺满热区。倍数在选项里，和热区是同一个数。
+     变细等 --sb-leave（默认 0，马上开始）。变粗不等。 */
+  transition:
+    width 200ms ease var(--sb-leave, 0ms),
+    height 200ms ease var(--sb-leave, 0ms),
+    background 200ms ease var(--sb-leave, 0ms),
+    opacity 160ms ease;
 }
-.slim-track-v .slim-thumb { right: 0; top: 0; width: 4px; }
-.slim-track-h .slim-thumb { bottom: 0; left: 0; height: 4px; }
-/* 悬停与拖动中都用同一档宽度：拖的时候鼠标容易滑出热区，不能让条缩回去 */
+/* 永远展示一直看见。悬停面板 / 滚动中靠 .show。
+   默认隐藏且勾了「靠近」时，热区 :hover 才看见；.linger 是离开后的那一段等待，到点再淡出。
+   淡出本身不另加延迟，避免和「滚动后停留」叠成两段。 */
+html[data-sb='always'] .slim-thumb,
+.slim-track.show .slim-thumb,
+.slim-thumb.on,
+html[data-sb-near='1'] .slim-track:hover .slim-thumb,
+html[data-sb-near='1'] .slim-track.linger .slim-thumb { opacity: 1; }
+.slim-track-v .slim-thumb { right: 0; top: 0; width: var(--sb-thin, 4px); }
+.slim-track-h .slim-thumb { bottom: 0; left: 0; height: var(--sb-thin, 4px); }
+/* 悬停与拖动中都用同一档宽度：拖的时候鼠标容易滑出热区，不能让条缩回去。
+   延迟只留给「收回去」；进来变粗、拖住，都马上。 */
 .slim-track-v:hover .slim-thumb,
-.slim-track-v .slim-thumb.on { width: 20px; border-radius: 10px; background: var(--text-faint); }
 .slim-track-h:hover .slim-thumb,
-.slim-track-h .slim-thumb.on { height: 20px; border-radius: 10px; background: var(--text-faint); }
+.slim-thumb.on { transition-delay: 0s; }
+.slim-track-v:hover .slim-thumb,
+.slim-track-v .slim-thumb.on,
+.slim-track-h:hover .slim-thumb,
+.slim-track-h .slim-thumb.on { background: var(--text-faint); }
+html[data-sb-grow='1'] .slim-track-v:hover .slim-thumb,
+html[data-sb-grow='1'] .slim-track-v .slim-thumb.on { width: var(--sb-hot, 20px); }
+html[data-sb-grow='1'] .slim-track-h:hover .slim-thumb,
+html[data-sb-grow='1'] .slim-track-h .slim-thumb.on { height: var(--sb-hot, 20px); }
 
 .dim { color: var(--text-dim); }
 .faint { color: var(--text-faint); }

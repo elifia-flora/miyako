@@ -16,6 +16,18 @@ const api = {
     openFile: () => invoke('config:open'),
     /** 只写布局那一段：面板宽高、开合状态（窗口几何由主进程自己记） */
     setLayout: (patch: unknown) => invoke('config:set-layout', patch),
+    /** 滚动条显隐：主进程写盘后广播，每个窗口的自绘条跟着换 */
+    onScrollbar: (cb: (scrollbar: unknown) => void) => {
+      const h = (_e: unknown, scrollbar: unknown) => cb(scrollbar);
+      ipcRenderer.on('config:scrollbar', h as any);
+      return () => ipcRenderer.removeListener('config:scrollbar', h as any);
+    },
+  },
+  /** 安装后的默认值：只在开发树里写得回 src/shared/factory-defaults.js。available 为假时界面不画这块。 */
+  factory: {
+    available: () => invoke('factory:available'),
+    patch: (patch: unknown) => invoke('factory:patch', patch),
+    open: () => invoke('factory:open'),
   },
   app: {
     /** 界面语言：主进程要用它拼窗口标题、文件对话框、网易云提示 */
