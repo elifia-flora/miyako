@@ -12363,8 +12363,8 @@ export async function runSmoke(H: SmokeHost) {
     await wait(160);
   }
 
-  /* ---- 设置面板：左侧 tab 导航 + 转位数字偏好（v0.76）----
-   * 面板有 15 个区块，一屏放不下：左边四个 tab 负责跳转，滚动时高亮跟随。
+  /* ---- 设置面板：左侧树 + 转位数字偏好 ----
+   * 左边是分组树（父级 + 各块标题），右边是可滚动的内容区。
    */
   {
     await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', ctrlKey: true, bubbles: true }))`);
@@ -12373,18 +12373,22 @@ export async function runSmoke(H: SmokeHost) {
       const modal = document.querySelector('.modal.settings');
       if (!modal) return null;
       const panes = modal.querySelector('.s-panes');
+      const parents = [...modal.querySelectorAll('.s-branch-label')].map((b) => b.textContent.trim());
+      const kids = [...modal.querySelectorAll('.s-kids button')].map((b) => b.textContent.trim());
       return {
-        tabs: [...modal.querySelectorAll('.s-nav button')].map((b) => b.textContent.trim()),
+        parents,
+        kids,
         groups: [...new Set([...modal.querySelectorAll('[data-group]')].map((d) => d.dataset.group))],
         hasPanes: !!panes,
         scrollable: panes ? panes.scrollHeight > panes.clientHeight + 20 : false,
       };
     })()`)) as any;
     check(
-      '设置面板：左侧四个 tab（外观 / 编辑 / 播放 / 窗口），右侧是可滚动的内容区',
-      nav?.tabs?.length === 4 &&
-        nav.tabs.join('/') === '外观/编辑/播放/窗口' &&
-        nav.groups.length === 4 &&
+      '设置面板：左侧是分组树（外观 / 搜索 / 编辑 / 播放 / 窗口），子项写出滚动条等标题',
+      nav?.parents?.join('/') === '外观/搜索/编辑/播放/窗口' &&
+        nav.kids.includes('滚动条') &&
+        nav.kids.includes('播放头步长') &&
+        nav.groups.length === 5 &&
         nav.hasPanes &&
         nav.scrollable,
       nav
@@ -12392,37 +12396,38 @@ export async function runSmoke(H: SmokeHost) {
 
     await shot('smoke-prefs-tabs.png');
 
-    // 点「播放」：滚过去 + 高亮跟手
-    await js(`[...document.querySelectorAll('.modal.settings .s-nav button')].find((b) => b.textContent.trim() === '播放')?.click()`);
+    // 点「播放」：滚到该组第一块，父级标 here、子项标 on
+    await js(`[...document.querySelectorAll('.modal.settings .s-branch-label')].find((b) => b.textContent.trim() === '播放')?.click()`);
     await wait(900);
     const afterPlay = (await js(`(() => {
       const modal = document.querySelector('.modal.settings');
       const panes = modal.querySelector('.s-panes');
       return {
         scrollTop: Math.round(panes.scrollTop),
-        on: [...modal.querySelectorAll('.s-nav button')].find((b) => b.classList.contains('on'))?.textContent.trim() ?? null,
+        here: [...modal.querySelectorAll('.s-branch-label.here')].map((b) => b.textContent.trim()),
+        on: [...modal.querySelectorAll('.s-kids button.on')].map((b) => b.textContent.trim()),
       };
     })()`)) as any;
     check(
-      '点「播放」：内容区平滑滚到该分组，tab 高亮切过去',
-      Number(afterPlay?.scrollTop) > 40 && afterPlay?.on === '播放',
+      '点「播放」：内容区平滑滚到该分组，树高亮切过去',
+      Number(afterPlay?.scrollTop) > 40 && afterPlay?.here?.[0] === '播放' && afterPlay?.on?.[0] === '播放头步长',
       afterPlay
     );
 
     // 点「窗口」（最后一组）：必须能滚到底并高亮，不能被前面的组永远压住
-    await js(`[...document.querySelectorAll('.modal.settings .s-nav button')].find((b) => b.textContent.trim() === '窗口')?.click()`);
+    await js(`[...document.querySelectorAll('.modal.settings .s-branch-label')].find((b) => b.textContent.trim() === '窗口')?.click()`);
     await wait(900);
     const afterWin = (await js(`(() => {
       const modal = document.querySelector('.modal.settings');
       const panes = modal.querySelector('.s-panes');
       return {
         atBottom: panes.scrollTop + panes.clientHeight >= panes.scrollHeight - 6,
-        on: [...modal.querySelectorAll('.s-nav button')].find((b) => b.classList.contains('on'))?.textContent.trim() ?? null,
+        here: [...modal.querySelectorAll('.s-branch-label.here')].map((b) => b.textContent.trim()),
       };
     })()`)) as any;
     check(
       '点最后一组「窗口」：滚到底并高亮它（scroll spy 的兜底）',
-      afterWin?.atBottom === true && afterWin?.on === '窗口',
+      afterWin?.atBottom === true && afterWin?.here?.[0] === '窗口',
       afterWin
     );
 

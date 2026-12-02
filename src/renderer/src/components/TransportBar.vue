@@ -10,6 +10,7 @@
  * 换音频走录音版本管理。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { FACTORY_DEFAULTS } from '@shared/factory-defaults.js';
 import {
   barBeatToTick,
   computeStartBars,
@@ -105,10 +106,10 @@ function storedFormat(key: string, fallback: TimeFormat): TimeFormat {
   return fallback;
 }
 
-const primaryFormat = ref<TimeFormat>(storedFormat('ma-time-primary', 'bars'));
-const secondaryFormat = ref<TimeFormat>(storedFormat('ma-time-secondary', 'timecode'));
-/** 帧速率默认 30fps；设置里可选 24 / 25 / 30 / 50 / 60 */
-const fps = ref<number>(30);
+const primaryFormat = ref<TimeFormat>(storedFormat('ma-time-primary', FACTORY_DEFAULTS.timePrimary === 'timecode' || FACTORY_DEFAULTS.timePrimary === 'ms' ? FACTORY_DEFAULTS.timePrimary : 'bars'));
+const secondaryFormat = ref<TimeFormat>(storedFormat('ma-time-secondary', FACTORY_DEFAULTS.timeSecondary === 'bars' || FACTORY_DEFAULTS.timeSecondary === 'ms' ? FACTORY_DEFAULTS.timeSecondary : 'timecode'));
+/** 帧速率；设置里可选 24 / 25 / 30 / 50 / 60 */
+const fps = ref<number>(FRAME_RATES.includes(FACTORY_DEFAULTS.fps) ? FACTORY_DEFAULTS.fps : 30);
 try {
   const storedFps = Number(localStorage.getItem('ma-fps'));
   if (FRAME_RATES.includes(storedFps)) fps.value = storedFps;
@@ -124,6 +125,7 @@ function saveTimePrefs() {
   } catch {
     /* 隐私模式写不了就算了 */
   }
+  window.dispatchEvent(new CustomEvent('ma:prefs', { detail: { key: 'timePrefs' } }));
 }
 
 const barText = computed(() => {

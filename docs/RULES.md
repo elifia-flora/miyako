@@ -703,7 +703,7 @@
 
 `ma-follow-sel` · `ma-scrub-pick` · `ma-sel-anim` · `ma-paste-warn` · `ma-bass-autofill`(**关**) ·
 `ma-help-auto`(开) · `ma-undo-limit`(0=无限) / `ma-undo-persist`(50) · `ma-version-click` · `ma-font` ·
-`ma-theme` / `ma-theme-mode`。
+`ma-theme` / `ma-theme-mode` · `ma-side-weight`（`dim` 父虚子实 / `solid` 对调，主侧栏和选项树一起）。
 改动靠 `CustomEvent('ma:prefs',{detail:{key}})`（跨窗口 storage 不可靠）。
 「完全启动」握手：曲库加载完 + 双 rAF 后调 `api.win.appReady({autoLyrics, autoHelp})`。
 
@@ -913,19 +913,25 @@
 - **选中条必须从树线左边起铺**：组内行 `margin-left: -var(--side-extend)` +
   `padding-left: var(--side-extend)`（文字起点不变）+ `width: calc(100% + var(--side-extend))`。
   只铺到「线的位置」是不行的 —— 那是「卡在线上切一刀」，用户明确否掉过两次。
-- **树线用伪元素画在罩子「上面」，不用 border-left**（v0.73）。这是被反复折腾出来的结论：
-  只要线在底色下面，就只能靠调底色透明度来保色 —— 底色实一点线「换颜色」，淡一点又
-  露原色，两头都试过，没有一个能同时满足「位置对」和「颜色一致」。
+- **树线（配重线）按下面做。** 过程记录在 `docs/archive/配重线.md`，改代码以这里为准。
+
+  适用：主侧栏和选项树的 `.side-group::before`。两条必须一样细。浅色左边距 30px 时主侧栏曾经更粗，是同一条 CSS 落在不同的物理像素上。
+
+  做法：线宽 `calc(1px / var(--dpr, 1))`，位置用 `left: var(--rail-snap)`，不要 `transform`。`snapSideRails()`（`App.vue`）对每个已布局的 `.side-group` 写 `--rail-snap = round(left * dpr) / dpr - left`，并把 `--dpr` 写到 `<html>`。`scheduleSnap` 挂在捕获阶段的 `scroll` 和 `resize` 上；改左边距后的 `nextTick` 里也要再拨一次。打开选项时同样拨，因为弹层当时才进文档。
+
   ```css
   .side-group { position: relative; padding-left: calc(var(--side-gap) + 1px); }
   .side-group::before {
-    content: ''; position: absolute; left: 0; top: 0; bottom: 0;
-    width: 1px; background: var(--line); z-index: 1; pointer-events: none;
+    content: ''; position: absolute; left: var(--rail-snap, 0px); top: 0; bottom: 0;
+    width: calc(1px / var(--dpr, 1)); background: var(--line); z-index: 1; pointer-events: none;
   }
   ```
-  **两个前提**：① 行不能是定位元素（`position: static`），否则它自己开层叠上下文，
-  把线压回下面 —— **唯一的例外是选中行**，它按方案 E 故意抬到 `z-index: 2`（见第 24 节）；
-  ② 原来 border 占的 1px 要补进 padding，否则文字整体左移一像素。
+
+  约束：行保持 `position: static`。定位元素会自己开层叠上下文，把线压回去。唯一例外是选中行 `.side-group > .side-i.on`（`z-index: 2`，方案 E，第 24 节）：块盖住线，颜色偏绿是故意的，不是线变粗。原来 `border-left` 占的 1px 补进 padding，文字起点不动。
+
+  不要用 `transform` 去拨亚像素。125%（dpr 1.25）下 1 个 CSS 像素会铺到两个物理像素上，再被平移糊开，主侧栏就比已经落在像素上的选项树粗。底色透明度也救不了压在色块下面的线：实了换色，淡了露原色。
+
+  验收：`getComputedStyle(el, '::before').width` 等于 `1/dpr` 个 CSS 像素；主侧栏和 `.s-nav` 里的线同一个宽度。改左边距、开关选项、滚动之后再量一次。hover 行上线的颜色等于 `--line`（±2）；选中行上那一段允许偏绿。`z-index` 写对了不等于画对了。
 - **因此底色可以随便调**：`--side-sel`（accent 18%）/ `--side-hover`（`--surface-2` 70%，
   与界面别处的 hover 同浓度）—— 不用再为了「让线透出来」牺牲一致性。
 - **验证靠真实像素**，不是靠 z-index 对不对：冒烟里真的 hover 一行、截图、读像素，
@@ -1195,6 +1201,8 @@ DPR = 1 时 Chromium 会把 0.5 铺成 1 个物理像素、满色，看起来并
 
 **凡是「怎么启动」的偏好，不进 localStorage、不进作品库，统一进
 `userData/config.json`。** 当前字段：`safeMode`、`startup.lyrics`、`startup.help`。
+自绘滚动条的显隐也在这份文件的 `scrollbar`（`mode` / `near` / `scroll`）：
+它不是启动开关，但跟这台机器走，不进作品库。选项里改立刻写盘。见 §38。
 主进程 `ConfigStore` 是唯一读写方；选项里的开关走 `config:get/update` 立刻写盘，
 `win:app-ready` **以配置文件为准**，渲染层传来的值只在文件读不到时兜底。
 
@@ -1530,7 +1538,7 @@ Chromium **不给滚动条伪元素做 transition**：`::-webkit-scrollbar-thumb
 
 - 原生条**留 10px 槽位、藏视觉**（`background: transparent`）：布局一点不挪，原生拖拽还能用。
 - 真正的条画在 `#slim-layer`（`position: fixed`，`pointer-events: none`，子元素 `auto`）：
-  热区 20px，视觉 4px，`:hover` 时 `width: 20px`（5 倍），`transition: width 200ms`。
+  视觉常态宽度在选项里（`scrollbar.thin`，默认 4px），`:hover` 且 `grow` 开着时铺满热区，`transition: width 200ms`。热区和变粗后的宽度是同一个倍数（`scrollbar.scale`，默认 5 = 20px）。`grow` 关掉后条不再变粗，倍数仍保留。
   12px（3 倍）试过，用户反馈「还是差一点」—— 4px 的细条在 12px 里也是窄缝。
 - 懒挂载：`pointerover` 时向上找最近的可滚动容器再挂，不遍历整棵树。
   弹窗、词表编辑器这些按需渲染的容器自动覆盖，不用维护选择器清单。
@@ -1540,8 +1548,42 @@ Chromium **不给滚动条伪元素做 transition**：`::-webkit-scrollbar-thumb
   `scrollForThumbDelta`），单测盯两件最容易错的事：
   **滚到底时滑块底边是否贴住轨道底边**、**拖满滑块距离是否刚好滚满内容**。
   这两个量不是 1:1，直接拿像素当偏移会在底部差出几十像素。
-- 拖动时给滑块加 `.on`（与 `:hover` 同一档宽度）：鼠标拖快了会滑出 12px，
+- 拖动时给滑块加 `.on`（与 `:hover` 同一档宽度）：鼠标拖快了会滑出热区，
   不能让它拖到一半缩回 4px。
+
+### 说「滚动条」时指哪一条
+
+用户说的滚动条是上面这条自绘细条。系统滚动条留着，但看不见。
+
+| | 系统滚动条 | 自绘细滚动条（用户指的这条） |
+|---|---|---|
+| 在哪 | 每个 `overflow: auto` 容器自己的条 | `document.body` 上的 `#slim-layer`（`position: fixed; inset: 0; z-index: 9000`） |
+| 样式 | `tokens.css` 的 `::-webkit-scrollbar`：槽 10px，拇指和轨道 `transparent` | `.slim-thumb`：常态宽度在选项里（默认 4px，`--sb-thin`）。变粗可关；开着时宽度和热区是同一个倍数（默认 5，即 20px，`--sb-hot`）。关掉仍留着倍数，热区也还按它 |
+| 改了能看见吗 | 不能。藏它、改颜色，深色浅色都还是原来那条细的 | 能。盖住、藏起来、变粗变细都改这里 |
+
+藏 `::-webkit-scrollbar` 或写 `scrollbar-width: none`，等于去藏一条已经透明的条。用户重新跑 dev 之后仍看见滚动条，就是改错了对象。
+
+要让一块遮罩盖住它，有两个坑（2026-11-29 拖放毛玻璃踩过）：
+
+1. **`isolation: isolate` 把高 z-index 关在面板自己的层里。** `#slim-layer` 挂在 `body` 上，不在 `.library-stack` / `.table-pane` / `.detail-frame` 里面。这些容器一带 `isolation`，里面的毛玻璃写成 `z-index: 9500` 也仍在 9000 下面。要盖住，覆盖层不能被 isolation 困住，并且高于 9000。
+2. **半透明玻璃仍会透出一条淡影。** 拖拽期间要完全看不见，就给 `html` 加类，用**非 scoped** 样式藏整层：`html.drop-on #slim-layer { visibility: hidden }`。`#slim-layer` 不在 Vue 组件里，scoped 选择器选不中。松手去掉类，条回来。不要为了某一次遮罩去全局降低 `#slim-layer` 的 z-index：弹窗靠 `underModal()` 在遮罩开着时把背景那些条藏起来，平时它必须浮在内容上。
+
+例外不在这条指代里：模板编辑器的 textarea 必须把**原生**滚动条槽藏掉（`scrollbar-width: none`），否则镜像层和 textarea 的换行点差约 10px。见 §42。那不是用户说的「滚动条」。
+
+### 显隐是选项，写在 config.json
+
+用户说的「滚动条」能在选项 → 外观里选四种表现，键是 `scrollbar`，不进 localStorage：
+
+| mode | 看见的时候 |
+|---|---|
+| `always` | 溢出的面板一直带着细条。不要等 `pointerover` 才挂 —— 以前懒挂载，鼠标没进面板就没有条，和「永远展示」相反 |
+| `panel` | 指针在这块可滚动区域里（含它自己的滑块）才画 |
+| `hidden`（默认） | 平时不画。`near`：指针在热区里才画，离开后先变细再收（`leaveMs`，默认 200）。`scroll`：滚动中画，停下 `scrollMs` 再收（默认 300）。两个都能开；都不开就一直不画 |
+| `never` | 不画。滚轮还能滚 |
+
+离开热区后，先等 `leaveMs`（默认 200），再花 200ms 收到细条，**收完才淡出**。圆角在整个过程里保持胶囊，不要在还粗的时候就把透明度打掉。悬停面板时，离开这块面板同样先变细再收起。已经是细条（变粗关着）时，不再多等那 200ms。这两个时间在选项里以毫秒填写，写进 `scrollbar.leaveMs` / `scrollbar.scrollMs`。离开最长 3000，滚动停留最长 5000，默认 200 和 300。首次安装的默认写在 `defaultScrollbar()` 和 `config.ts` 的 `DEFAULTS`，不读开发机的 config.json。
+
+`html[data-sb]` 管透明度，`.show` 管「悬停面板 / 正在滚」。改完要广播 `config:scrollbar`，每个窗口各自画条。遮罩开着时只留最上面那张遮罩里面的条，后面的藏起来（条的层级高于弹窗）。
 
 ## 39. 播放头步长、扫过发声、模板字体（v0.95）
 
@@ -1682,6 +1724,9 @@ Chromium **不给滚动条伪元素做 transition**：`::-webkit-scrollbar-thumb
   `caretToken` 什么都拿不到，会误判成「补全坏了」。这是本次唯一一次调试成本。
 - 候选列表仍走 Teleport + fixed（RULES 第 19 条），模板编辑器那份用了独立类名 `.tpl-sug`
   （z-index 78，压在选项面板 50 之上）。
+- **模板编辑器的候选贴光标，不贴输入框底边。** 框有好几行，挂在整框下面时人还盯着光标，
+  会以为没弹出。用一块同度量的隐藏层量光标前的字，列表放在那一行下面 4px；
+  这一行下面装不下才翻到光标上面。别改回 `textarea.getBoundingClientRect().bottom`。
 
 ## 42. 光标对齐、乐章尾段补全、术语回写（v0.99）
 

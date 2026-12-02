@@ -2,7 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MIN_THUMB,
+  normalizeScrollbar,
   scrollForThumbDelta,
+  scrollbarHotPx,
+  scrollbarMs,
+  scrollbarScale,
+  scrollbarThin,
+  scrollbarVisible,
   thumbMetrics,
   thumbOffset,
 } from '../src/shared/scrollbar.js';
@@ -62,4 +68,72 @@ test('偏移与拖动互为逆运算（同一位置来回换算不漂移）', ()
     // 允许 1px：thumbOffset 取整过
     assert.ok(Math.abs(scrollForThumbDelta(off, maxScroll, m.maxOffset) - maxScroll * p) <= 2);
   }
+});
+
+test('滚动条配置：缺省跟首次安装，坏 mode 回落到这份默认', () => {
+  assert.deepEqual(normalizeScrollbar(undefined), {
+    mode: 'hidden', near: true, scroll: true, scale: 5, thin: 5, grow: true, leaveMs: 200, scrollMs: 300,
+  });
+  assert.deepEqual(normalizeScrollbar({ mode: 'nope', near: false }), {
+    mode: 'hidden',
+    near: false,
+    scroll: true,
+    scale: 5,
+    thin: 5,
+    grow: true,
+    leaveMs: 200,
+    scrollMs: 300,
+  });
+  assert.deepEqual(normalizeScrollbar({ mode: 'always', near: false, scroll: false }), {
+    mode: 'always',
+    near: false,
+    scroll: false,
+    scale: 5,
+    thin: 5,
+    grow: true,
+    leaveMs: 200,
+    scrollMs: 300,
+  });
+});
+
+test('离开与滚动停留：毫秒取整，没写不等于马上消失', () => {
+  assert.equal(scrollbarMs(350.4, 0, 3000), 350);
+  assert.equal(normalizeScrollbar({ leaveMs: 9000 }).leaveMs, 3000);
+  assert.equal(normalizeScrollbar({ leaveMs: -20 }).leaveMs, 0);
+  assert.equal(normalizeScrollbar({ leaveMs: 'nope' }).leaveMs, 200);
+  assert.equal(normalizeScrollbar({}).scrollMs, 300);
+  assert.equal(normalizeScrollbar({ scrollMs: 0 }).scrollMs, 0);
+  assert.equal(normalizeScrollbar({ scrollMs: 5001 }).scrollMs, 5000);
+  assert.equal(normalizeScrollbar({ scrollMs: 1250.6 }).scrollMs, 1251);
+});
+
+test('变粗倍率：一位小数，和热区是同一个像素', () => {
+  assert.equal(scrollbarScale(3.24), 3.2);
+  assert.equal(scrollbarScale(3.26), 3.3);
+  assert.equal(scrollbarScale(0.2), 1);
+  assert.equal(scrollbarScale(99), 8);
+  assert.equal(scrollbarScale('nope'), 5);
+  assert.equal(scrollbarThin(4.6), 5);
+  assert.equal(scrollbarThin(0), 1);
+  assert.equal(scrollbarThin(99), 16);
+  assert.equal(scrollbarHotPx(5, 5), 25);
+  assert.equal(scrollbarHotPx(4, 3.2), 12.8);
+  assert.equal(scrollbarHotPx(3, 3.2), 9.6);
+  assert.equal(normalizeScrollbar({ scale: 3.24 }).scale, 3.2);
+  assert.equal(normalizeScrollbar({ grow: false, scale: 3.2 }).grow, false);
+  assert.equal(normalizeScrollbar({ grow: false, scale: 3.2 }).scale, 3.2);
+  assert.equal(normalizeScrollbar({ grow: 'no' }).grow, true);
+});
+
+test('滚动条显隐：四种表现互不串', () => {
+  const base = { hoveringPanel: false, nearEdge: false, scrolling: false };
+  assert.equal(scrollbarVisible({ mode: 'always', near: false, scroll: false, ...base }), true);
+  assert.equal(scrollbarVisible({ mode: 'never', near: true, scroll: true, ...base, hoveringPanel: true }), false);
+  assert.equal(scrollbarVisible({ mode: 'panel', near: false, scroll: false, ...base }), false);
+  assert.equal(scrollbarVisible({ mode: 'panel', near: false, scroll: false, ...base, hoveringPanel: true }), true);
+  assert.equal(scrollbarVisible({ mode: 'hidden', near: true, scroll: false, ...base, nearEdge: true }), true);
+  assert.equal(scrollbarVisible({ mode: 'hidden', near: false, scroll: true, ...base, scrolling: true }), true);
+  assert.equal(scrollbarVisible({ mode: 'hidden', near: true, scroll: true, ...base }), false);
+  // 靠近 / 滚动只在「默认隐藏」下生效，永远隐藏时两个勾选也不画
+  assert.equal(scrollbarVisible({ mode: 'never', near: true, scroll: true, ...base, nearEdge: true, scrolling: true }), false);
 });

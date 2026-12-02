@@ -16,6 +16,7 @@ import {
   t as translate,
   tn as translateCount,
 } from '@shared/i18n.js';
+import { FACTORY_DEFAULTS } from '@shared/factory-defaults.js';
 
 const STORAGE_KEY = 'ma-lang';
 
@@ -23,6 +24,7 @@ const STORAGE_KEY = 'ma-lang';
 function initialLocale(): string {
   const stored = localStorage.getItem(STORAGE_KEY);
   if (isLocale(stored)) return stored;
+  if (isLocale(FACTORY_DEFAULTS.lang)) return FACTORY_DEFAULTS.lang;
   const nav = typeof navigator === 'undefined' ? [] : navigator.languages ?? [navigator.language];
   return guessLocale(nav) ?? DEFAULT_LOCALE;
 }

@@ -648,9 +648,29 @@ export type LayoutPatch = {
   [K in keyof LayoutConfig]?: Partial<LayoutConfig[K]>;
 };
 
+/** 自绘滚动条的显隐。跟这台机器走，写在 config.json，不进作品库。 */
+export interface ScrollbarConfig {
+  /** always 一直画；panel 指针在这块区域里才画；hidden 看 near / scroll；never 不画 */
+  mode: 'always' | 'panel' | 'hidden' | 'never';
+  /** mode 为 hidden 时：指针靠近滚动条热区才画 */
+  near: boolean;
+  /** mode 为 hidden 时：滚动过程中画，停下后收起 */
+  scroll: boolean;
+  /** 常态 4px 的倍数。变粗后的宽度和热区是同一个数，一位小数，默认 5。grow 关掉时这个数仍保留 */
+  scale: number;
+  /** 没变粗时的宽度，整数像素，默认 4 */
+  thin: number;
+  /** 悬停时是否变粗。关掉不改 scale */
+  grow: boolean;
+  /** 指针离开滚动条后，隔这么久才变细；靠近触发的隐藏、以及悬停面板的收起，也等这一段。默认 0 */
+  leaveMs: number;
+  /** mode 为 hidden 且 scroll 时，滚动停下后还留这么久。默认 800 */
+  scrollMs: number;
+}
+
 /**
- * 启动配置（userData/config.json）。只放「这台机器怎么启动」：
- * 开哪些子窗口、要不要安全模式、窗口与面板摆在哪。作品内容不进来。
+ * 这台机器的配置（userData/config.json）。
+ * 启动行为、窗口几何，以及自绘滚动条的显隐。作品内容不进来。
  */
 export interface AppConfig {
   version: 1;
@@ -661,6 +681,8 @@ export interface AppConfig {
   };
   /** 自动记忆的布局；文件里没有这一段就是空对象（各窗口按默认位置开） */
   layout: LayoutConfig;
+  /** 自绘细滚动条。文件里没有这一段时按「永远展示」 */
+  scrollbar: ScrollbarConfig;
 }
 
 export interface AppConfigSnapshot extends AppConfig {
@@ -676,6 +698,7 @@ export interface AppConfigPatch {
   safeMode?: boolean;
   startup?: Partial<AppConfig['startup']>;
   layout?: LayoutPatch;
+  scrollbar?: Partial<ScrollbarConfig>;
 }
 
 export interface Api {
@@ -687,6 +710,8 @@ export interface Api {
     openFile(): Promise<string>;
     /** 只写布局那一段（面板拖动结束、折叠切换时调用；主进程自己改窗口时不走这里） */
     setLayout(patch: LayoutPatch): Promise<AppConfigSnapshot>;
+    /** 滚动条显隐改了：每个窗口的自绘条都要跟着换，不能只改写下这项的那一个 */
+    onScrollbar(cb: (scrollbar: ScrollbarConfig) => void): () => void;
   };
   app: {
     /** 界面语言：主进程要用它拼窗口标题、文件对话框、网易云提示 */

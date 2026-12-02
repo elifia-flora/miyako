@@ -13,6 +13,7 @@
  */
 import { ref } from 'vue';
 import { effectiveFps as calcEffectiveFps, frameStepMs as calcFrameStepMs, scrubDurationMs as calcScrubDuration } from '@shared/playback-step.js';
+import { FACTORY_DEFAULTS } from '@shared/factory-defaults.js';
 
 const KEY = 'ma-playback-step';
 
@@ -38,17 +39,16 @@ interface Prefs {
 }
 
 /** 默认：3 秒 / 自动折半 / 开 / 任何方式 / 「24 帧下的 1 帧」 */
-const DEFAULTS: Prefs = {
-  coarseMs: 3000,
-  frameMode: 'auto',
-  scrubOn: true,
-  scrubScope: 'all',
-  // 24fps 的一帧 = 41.67ms，取 42 显示得整齐，误差 0.3ms 对「听一下」没有意义
-  scrubMs: 42,
-  scrubFps: 24,
-  scrubFrames: 1,
-  scrubPriority: 'ms',
-};
+const DEFAULTS = {
+  coarseMs: FACTORY_DEFAULTS.step.coarseMs,
+  frameMode: FACTORY_DEFAULTS.step.frameMode,
+  scrubOn: FACTORY_DEFAULTS.step.scrubOn,
+  scrubScope: FACTORY_DEFAULTS.step.scrubScope,
+  scrubMs: FACTORY_DEFAULTS.step.scrubMs,
+  scrubFps: FACTORY_DEFAULTS.step.scrubFps,
+  scrubFrames: FACTORY_DEFAULTS.step.scrubFrames,
+  scrubPriority: FACTORY_DEFAULTS.step.scrubPriority,
+} as Prefs;
 
 function clampNum(v: unknown, lo: number, hi: number, dflt: number) {
   const n = Number(v);
@@ -96,7 +96,7 @@ export function baseFps(): number {
   } catch {
     /* 读不到就当 30 */
   }
-  return 30;
+  return FACTORY_DEFAULTS.fps;
 }
 
 /**
@@ -157,10 +157,12 @@ export type TplFont = 'sans' | 'mono';
 
 function readTplFont(): TplFont {
   try {
-    return localStorage.getItem(TPL_FONT_KEY) === 'mono' ? 'mono' : 'sans';
+    const v = localStorage.getItem(TPL_FONT_KEY);
+    if (v === 'mono' || v === 'sans') return v;
   } catch {
-    return 'sans';
+    /* 同上 */
   }
+  return FACTORY_DEFAULTS.tplFont === 'mono' ? 'mono' : 'sans';
 }
 
 export const tplFont = ref<TplFont>(readTplFont());

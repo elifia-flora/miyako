@@ -23,9 +23,10 @@
  */
 import { ByteLru } from '@shared/wavelru.js';
 import { decodePeaks, encodePeaks, peaksBytes } from '@shared/wavecodec.js';
+import { FACTORY_DEFAULTS } from '@shared/factory-defaults.js';
 
 const STORE_KEY = 'ma-wave-cache-mb';
-export const DEFAULT_MB = 64;
+export const DEFAULT_MB = FACTORY_DEFAULTS.waveMb;
 
 function api() {
   return window.api;

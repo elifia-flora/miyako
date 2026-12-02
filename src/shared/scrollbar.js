@@ -1,3 +1,5 @@
+import { FACTORY_DEFAULTS } from './factory-defaults.js';
+
 /**
  * 细滚动条的几何计算（纯函数，`node --test` 直接测）。
  *
@@ -55,4 +57,106 @@ export function scrollForThumbDelta(delta, maxScroll, maxOffset) {
   const max = Number(maxOffset) || 0;
   if (max <= 0) return 0;
   return ((Number(delta) || 0) / max) * (Number(maxScroll) || 0);
+}
+
+/** 选项里的四种表现。`hidden` 再由 near / scroll 两个开关决定什么时候露出来。 */
+export const SCROLLBAR_MODES = ['always', 'panel', 'hidden', 'never'];
+/** 细条默认宽度。选项里可改，1–16 px。变粗后的宽度和热区仍是它乘倍率。 */
+export const SLIM_THUMB = FACTORY_DEFAULTS.scrollbar.thin;
+export const SCROLLBAR_THIN_MIN = 1;
+export const SCROLLBAR_THIN_MAX = 16;
+export const SCROLLBAR_SCALE_MIN = 1;
+export const SCROLLBAR_SCALE_MAX = 8;
+/** 离开滚动条后再变细 / 再隐藏，最长 3000 毫秒。默认 0：和以前一样马上开始。 */
+export const SCROLLBAR_LEAVE_MAX = 3000;
+/** 「滚动时展示」停下后还留着，最长 5000 毫秒。默认 800，就是原来写死的那一档。 */
+export const SCROLLBAR_SCROLL_MAX = 5000;
+
+/**
+ * 一位小数的倍率。坏值回默认 5（也就是现在的 20px）。
+ * @returns {number}
+ */
+export function scrollbarScale(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return FACTORY_DEFAULTS.scrollbar.scale;
+  const clamped = Math.min(SCROLLBAR_SCALE_MAX, Math.max(SCROLLBAR_SCALE_MIN, n));
+  return Math.round(clamped * 10) / 10;
+}
+
+/** 细条宽度，整数像素。坏值回 4。 */
+export function scrollbarThin(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return SLIM_THUMB;
+  const clamped = Math.min(SCROLLBAR_THIN_MAX, Math.max(SCROLLBAR_THIN_MIN, n));
+  return Math.round(clamped);
+}
+
+/** 热区宽度，也是变粗后的视觉宽度。关掉变粗时热区仍按这个数，只是条不再铺满。 */
+export function scrollbarHotPx(thin, scale) {
+  return Math.round(scrollbarThin(thin) * scrollbarScale(scale) * 10) / 10;
+}
+
+/**
+ * 一段等待，单位毫秒，取整。
+ * 坏值用 fallback，不把没写的项当成 0（0 是「马上」，和「没写」不是一回事）。
+ * @param {unknown} v
+ * @param {number} fallback
+ * @param {number} max
+ */
+export function scrollbarMs(v, fallback, max) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  const clamped = Math.min(max, Math.max(0, n));
+  return Math.round(clamped);
+}
+
+/** @returns {{ mode: 'always' | 'panel' | 'hidden' | 'never', near: boolean, scroll: boolean, scale: number, thin: number, grow: boolean, leaveMs: number, scrollMs: number }} */
+export function defaultScrollbar() {
+  const s = FACTORY_DEFAULTS.scrollbar;
+  return {
+    mode: s.mode,
+    near: s.near,
+    scroll: s.scroll,
+    scale: s.scale,
+    thin: s.thin,
+    grow: s.grow,
+    leaveMs: s.leaveMs,
+    scrollMs: s.scrollMs,
+  };
+}
+
+/**
+ * 把 config.json 里的 `scrollbar` 收成一份完整配置。
+ * 不认识的 mode 当「永远展示」；缺的布尔用默认值，不把用户没写的开关当成关掉。
+ */
+/** @returns {{ mode: 'always' | 'panel' | 'hidden' | 'never', near: boolean, scroll: boolean, scale: number, thin: number, grow: boolean, leaveMs: number, scrollMs: number }} */
+export function normalizeScrollbar(v) {
+  const d = defaultScrollbar();
+  const src = v && typeof v === 'object' ? v : {};
+  return {
+    mode: SCROLLBAR_MODES.includes(src.mode) ? src.mode : d.mode,
+    near: typeof src.near === 'boolean' ? src.near : d.near,
+    scroll: typeof src.scroll === 'boolean' ? src.scroll : d.scroll,
+    scale: scrollbarScale(src.scale === undefined ? d.scale : src.scale),
+    thin: scrollbarThin(src.thin === undefined ? d.thin : src.thin),
+    grow: typeof src.grow === 'boolean' ? src.grow : d.grow,
+    leaveMs: scrollbarMs(src.leaveMs === undefined ? d.leaveMs : src.leaveMs, d.leaveMs, SCROLLBAR_LEAVE_MAX),
+    scrollMs: scrollbarMs(src.scrollMs === undefined ? d.scrollMs : src.scrollMs, d.scrollMs, SCROLLBAR_SCROLL_MAX),
+  };
+}
+
+/**
+ * 这一刻滑块该不该看见。
+ *
+ * `hoveringPanel` 指针在这块可滚动区域里（含它自己的滑块）。
+ * `nearEdge` 指针在滚动条热区里。
+ * `scrolling` 正在滚，或刚停下的那一小段。
+ */
+export function scrollbarVisible({ mode, near, scroll, hoveringPanel, nearEdge, scrolling }) {
+  if (mode === 'never') return false;
+  if (mode === 'always') return true;
+  if (mode === 'panel') return !!hoveringPanel;
+  if (near && nearEdge) return true;
+  if (scroll && scrolling) return true;
+  return false;
 }

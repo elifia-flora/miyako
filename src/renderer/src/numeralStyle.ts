@@ -13,6 +13,7 @@
  */
 import { ref } from 'vue';
 import { setNumeralStyle } from '@shared/numeral.js';
+import { FACTORY_DEFAULTS } from '@shared/factory-defaults.js';
 import { locale } from './i18n';
 
 const KEY = 'ma-fig-numeral';
@@ -24,7 +25,9 @@ function read(): 'han' | 'arabic' {
   } catch {
     /* 隐私模式读不到，用下面的默认值 */
   }
-  return locale.value === 'ja' ? 'arabic' : 'han';
+  return locale.value === 'ja'
+    ? (FACTORY_DEFAULTS.numeralJa === 'han' ? 'han' : 'arabic')
+    : (FACTORY_DEFAULTS.numeral === 'arabic' ? 'arabic' : 'han');
 }
 
 export const numeralStyle = ref<'han' | 'arabic'>(read());
