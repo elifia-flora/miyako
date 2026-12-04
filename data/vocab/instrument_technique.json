@@ -101,6 +101,14 @@
         { "id": "roll", "name": "roll", "display": "滚奏", "aliases": ["roll", "滚奏"] }
       ],
       "note": "不绑定具体乐器族的奏法：连奏、断奏、滚奏。连弓（legato bowing）仍归弦乐组，两者不是一回事。"
+    },
+    {
+      "id": "custom",
+      "name": "custom",
+      "display": "临时新增",
+      "children": [
+        { "id": "instrument_technique-asdj", "name": "asdj", "display": "asdj", "aliases": ["asdj"] }
+      ]
     }
   ]
 }
