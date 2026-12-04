@@ -1788,9 +1788,17 @@ textarea 的原生滚动条要隐藏（`scrollbar-width: none` + `::-webkit-scro
 `config.json` 的 `monitor.dirs[]` 是配置的唯一来源（`ConfigStore` 是唯一读写方）。
 **运行时状态一律不落盘**：watcher 句柄、队列、上次扫描时间都在内存。
 
-改过这一块之后跑一次 `node tools/monitor-selftest.mjs`：它把 `monitor.ts` 单独打包、
-electron 换空壳、库换假库，用真临时目录验「走目录 / 事件 / 防抖 / 稳定性 / 计数」。
-`npm test` 只能测 `shared/monitor.js` 那层纯函数，主进程这条得靠它或冒烟。
+改过这一块之后跑两支自检（`npm test` 只覆盖 `shared/monitor.js` 那层纯函数）：
+
+| 命令 | 验什么 | 时长 |
+|---|---|---|
+| `node tools/monitor-selftest.mjs` | 把 `monitor.ts` 单独打包、electron 换空壳、库换假库，用真临时目录验「走目录 / 事件 / 防抖 / 稳定性 / 计数 / 服务骨架」 | 十几秒 |
+| `node tools/live-monitor.mjs` | 起真实例 + CDP：开窗口、加目录、丢文件、看有没有真建出作品、截图；断言状态色、四个按钮不掉行 | 一分钟 |
+
+`live-monitor` 有个必须知道的坑：**dev 下没有 profile 隔离**（`index.ts` 会把 userData
+按回 `%APPDATA%\music-atlas`，`--user-data-dir` 被覆盖），所以它读写的是你真实的
+`config.json`。脚本会记下 `monitor.dirs` 并在收尾恢复，但仍不该和另一个实例同时跑
+（单实例锁也在同一个 userData 上）。数据目录走 `MA_DATA_DIR`，那条是真隔离。
 
 ### 平台差异：不用 recursive
 
