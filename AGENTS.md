@@ -15,6 +15,7 @@
 | 改某块代码会踩什么坑 | `docs/RULES.md` 里对应的节 |
 | 改表、加列 | `docs/schema-log.md` 里相关决定；新迁移只加文件 |
 | 改和弦补全 | `docs/INPUT-FEEL.md` |
+| 改导入 / 监控目录 | `docs/RULES.md` §43 |
 | 改时间、拍号、tick | `docs/TICK.md` |
 | 打包、签名 | `docs/PACKAGING.md` |
 | 已经做了、但手感还没定 | `PENDING.md`。不要擅自把它定成规矩 |

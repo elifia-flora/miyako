@@ -17,6 +17,7 @@ import type { AppConfig, AppConfigPatch, AppConfigSnapshot, LayoutPatch } from '
 import { emptyLayout, mergeLayout, normalizeLayout } from '../shared/layout.js';
 import { defaultScrollbar, normalizeScrollbar } from '../shared/scrollbar.js';
 import { FACTORY_DEFAULTS } from '../shared/factory-defaults.js';
+import { foldCaseFor, normalizeMonitorConfig } from '../shared/monitor.js';
 export { normalizeLayout };
 
 const DEFAULTS: AppConfig = {
@@ -25,7 +26,17 @@ const DEFAULTS: AppConfig = {
   startup: { lyrics: FACTORY_DEFAULTS.lyricsAuto, help: FACTORY_DEFAULTS.helpAuto },
   layout: emptyLayout(),
   scrollbar: defaultScrollbar(),
+  monitor: { dirs: [] },
 };
+
+/**
+ * 路径判等要不要折大小写，只看平台。
+ *
+ * 放在模块级而不是每次调用现算：`process.platform` 是常量，
+ * 但更重要的是**整份配置必须用同一口径**归一 —— 读取时按一种口径判重、
+ * 写入时按另一种，同一路径就会在文件里出现两条。
+ */
+const FOLD_CASE = foldCaseFor(process.platform);
 
 function bool(v: unknown, dflt: boolean): boolean {
   return typeof v === 'boolean' ? v : dflt;
@@ -41,6 +52,7 @@ export class ConfigStore {
     ...DEFAULTS,
     startup: { ...DEFAULTS.startup },
     scrollbar: { ...DEFAULTS.scrollbar },
+    monitor: { dirs: [] },
   };
   /** 原文件里本程序不认识的键：界面改选项时原样带回去，不悄悄删掉 */
   private raw: Record<string, any> = {};
@@ -59,6 +71,8 @@ export class ConfigStore {
       startup: { ...this.config.startup },
       layout: normalizeLayout(this.config.layout),
       scrollbar: { ...this.config.scrollbar },
+      // 表要连条目一起复制：外面拿到的是快照，改它不该改到内存里那份
+      monitor: { dirs: this.config.monitor.dirs.map((d) => ({ ...d, ignoredDup: [...d.ignoredDup] })) },
     };
   }
 
@@ -81,6 +95,17 @@ export class ConfigStore {
     if (patch?.layout) this.config.layout = mergeLayout(this.config.layout, patch.layout);
     if (plainObject(patch?.scrollbar)) {
       this.config.scrollbar = normalizeScrollbar({ ...this.config.scrollbar, ...patch.scrollbar });
+    }
+    /**
+     * 监控目录整段替换，不逐项 merge。
+     *
+     * 「删掉一条目录」用 merge 表达不出来 —— 界面交上来的是完整清单，
+     * 少了一条就是用户要删它。逐项 merge 会让删掉的目录下次启动又冒出来。
+     * 同一路径重复的那几条在这里归并掉（`normalizeMonitorConfig` 负责），
+     * 免得两个 watcher 抢同一个目录。
+     */
+    if (plainObject(patch?.monitor) || Array.isArray((patch as any)?.monitor)) {
+      this.config.monitor = { dirs: normalizeMonitorConfig(patch!.monitor, { foldCase: FOLD_CASE }).dirs };
     }
     if (!this.write()) {
       // 写盘失败就不装作成功：界面要能告诉用户「这次没存进去」
@@ -120,6 +145,10 @@ export class ConfigStore {
       if (!plainObject(parsed)) throw new Error('顶层必须是 JSON 对象');
       this.raw = parsed;
       const startup = plainObject(parsed.startup) ? parsed.startup : {};
+      const monitor = normalizeMonitorConfig(parsed.monitor, { foldCase: FOLD_CASE });
+      if (monitor.dropped) {
+        console.warn(`[config] monitor.dirs 有 ${monitor.dropped} 条不合法或路径重复，已忽略`);
+      }
       this.config = {
         version: 1,
         safeMode: bool(parsed.safeMode, DEFAULTS.safeMode),
@@ -129,6 +158,7 @@ export class ConfigStore {
         },
         layout: normalizeLayout(parsed.layout),
         scrollbar: normalizeScrollbar(parsed.scrollbar),
+        monitor: { dirs: monitor.dirs },
       };
       this.parseError = null;
     } catch (e: any) {
@@ -150,6 +180,7 @@ export class ConfigStore {
       }
       const rawStartup = plainObject(this.raw.startup) ? this.raw.startup : {};
       const rawScrollbar = plainObject(this.raw.scrollbar) ? this.raw.scrollbar : {};
+      const rawMonitor = plainObject(this.raw.monitor) ? this.raw.monitor : {};
       const out = {
         ...this.raw,
         version: 1,
@@ -157,6 +188,8 @@ export class ConfigStore {
         startup: { ...rawStartup, ...this.config.startup },
         layout: normalizeLayout(this.config.layout),
         scrollbar: { ...rawScrollbar, ...this.config.scrollbar },
+        // 用户很可能在 config.json 里给 monitor 加了自己的字段：照旧保留，只覆盖 dirs
+        monitor: { ...rawMonitor, dirs: this.config.monitor.dirs },
       };
       const tmp = `${this.file}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(out, null, 2) + '\n', 'utf8');

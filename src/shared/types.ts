@@ -680,6 +680,95 @@ export interface ScrollbarConfig {
 }
 
 /**
+ * 一个被监控的目录（config.json 的 `monitor.dirs[]`）。
+ *
+ * 只存「用户怎么配的」，**不存运行时状态**：watcher 句柄、正在排队的文件、
+ * 本次扫描到了第几个，全在主进程内存里。上次扫描时间也不落盘 ——
+ * 它是「这一次启动里」的事实，重启后说「三天前扫过」只会误导人。
+ */
+export interface MonitorDirConfig {
+  /** 稳定 id（从路径派生）。界面增删改都按 id，路径变了 id 不变 */
+  id: string;
+  /** 用户选的原始路径，原样保留（只 trim 首尾空白），不做跨平台改写 */
+  path: string;
+  /** false = 暂停：不留 watcher，但仍留在列表里 */
+  enabled: boolean;
+  /** 定期全量补偿扫描的间隔，分钟，一位小数 */
+  intervalMin: number;
+  /** 启动后要不要先扫一遍（补上停机期间的变化） */
+  scanOnStart: boolean;
+  /** 用户认定「这份重复文件我留着」的忽略键：`<hash>|<路径>`，见 shared/monitor.dupKeyFor */
+  ignoredDup: string[];
+}
+
+export interface MonitorConfig {
+  dirs: MonitorDirConfig[];
+}
+
+/** 监控目录的一个对外状态。绿=监控中；橙=暂停/等待/扫描中；红=目录没了/没权限/失败 */
+export type MonitorStatus = 'watching' | 'paused' | 'waiting' | 'scanning' | 'missing' | 'denied' | 'failed';
+
+/** 主进程算好、界面直接画的快照 */
+export interface MonitorDirState extends MonitorDirConfig {
+  status: MonitorStatus;
+  /** 语义色：ok / warn / bad，对应 --accent / --warn / --danger */
+  tone: 'ok' | 'warn' | 'bad';
+  /** 本次启动内最近一次扫描结束的时间戳；没扫过是 null */
+  lastScanAt: number | null;
+  /** 最近一条错误（目录消失、没权限、单个文件失败…），没有是 null */
+  lastError: string | null;
+  /** 正在扫 */
+  scanning: boolean;
+  /** 排队等处理的路径数 */
+  queued: number;
+  /** 本次启动内的累计：新登记 / 跳过 / 失败 */
+  added: number;
+  skipped: number;
+  failed: number;
+}
+
+/** 一个「字节与库里已有文件完全相同」的新文件，等用户决定怎么处理 */
+export interface MonitorDuplicate {
+  /** 忽略键，操作时按它定位 */
+  key: string;
+  dirId: string;
+  /** 新文件的绝对路径（监控里发现的那一份） */
+  path: string;
+  hash: string;
+  /** 发现时间 */
+  at: number;
+  /** 已经被登记成的新作品（用户选了「先登记再提醒」） */
+  trackId: string;
+  trackTitle: string;
+  /** 库里那份的路径与作品名，界面上要能对照 */
+  existingTitle: string;
+  existingPath: string;
+}
+
+export interface MonitorSnapshot {
+  dirs: MonitorDirState[];
+  duplicates: MonitorDuplicate[];
+  /** config.json 路径，界面上给「想手改的人」看 */
+  configPath: string;
+  /** 日志文件路径；「打开日志所在目录」用 */
+  logPath: string;
+}
+
+/** 「导入文件夹」的扫描结果。只回路径，登记还是走那套拖放弹窗 */
+export interface FolderScanResult {
+  /** 扫到、且库里还没登记过的音频绝对路径 */
+  paths: string[];
+  /** 一共扫到多少音频（含已登记） */
+  scanned: number;
+  /** 其中按路径判定已登记、直接跳过的 */
+  skipped: number;
+  /** 超过上限被截断（大目录先导一部分，剩下的再点一次） */
+  truncated: boolean;
+  /** 扫描失败的错误（没权限等） */
+  error: string | null;
+}
+
+/**
  * 这台机器的配置（userData/config.json）。
  * 启动行为、窗口几何，以及自绘滚动条的显隐。作品内容不进来。
  */
@@ -694,6 +783,8 @@ export interface AppConfig {
   layout: LayoutConfig;
   /** 自绘细滚动条。文件里没有这一段时按「永远展示」 */
   scrollbar: ScrollbarConfig;
+  /** 被监控的目录。文件里没有这一段就是空表 */
+  monitor: MonitorConfig;
 }
 
 export interface AppConfigSnapshot extends AppConfig {
@@ -710,6 +801,11 @@ export interface AppConfigPatch {
   startup?: Partial<AppConfig['startup']>;
   layout?: LayoutPatch;
   scrollbar?: Partial<ScrollbarConfig>;
+  /**
+   * 整段替换。监控目录是一张表，逐项 merge 会造出「删了又回来」的鬼 ——
+   * 界面每次交上来的是完整清单。
+   */
+  monitor?: MonitorConfig;
 }
 
 export interface Api {
@@ -723,6 +819,37 @@ export interface Api {
     setLayout(patch: LayoutPatch): Promise<AppConfigSnapshot>;
     /** 滚动条显隐改了：每个窗口的自绘条都要跟着换，不能只改写下这项的那一个 */
     onScrollbar(cb: (scrollbar: ScrollbarConfig) => void): () => void;
+  };
+  /**
+   * 监控目录：配置在 config.json 的 `monitor` 段，运行时状态全在主进程。
+   * 界面只交「我要加这个路径 / 停掉这个 / 扫一遍」，不自己改文件。
+   */
+  monitor: {
+    snapshot(): Promise<MonitorSnapshot>;
+    /** 系统原生目录选择（可多选）。取消返回空表 */
+    pickDirs(): Promise<string[]>;
+    /** 加一条。路径不存在也允许加（可能只是盘没挂上），状态会显示「目录不存在」 */
+    add(path: string): Promise<MonitorSnapshot>;
+    remove(id: string): Promise<MonitorSnapshot>;
+    setEnabled(id: string, enabled: boolean): Promise<MonitorSnapshot>;
+    /** 改间隔 / 启动时刷新 / 路径 */
+    update(id: string, patch: Partial<Pick<MonitorDirConfig, 'path' | 'intervalMin' | 'scanOnStart'>>): Promise<MonitorSnapshot>;
+    scanNow(id: string): Promise<MonitorSnapshot>;
+    /** 重复文件：只删登记（文件留盘）/ 移入回收站 / 彻底删除 / 保留并不再提醒 */
+    resolveDuplicate(key: string, action: 'unregister' | 'trash' | 'delete' | 'ignore'): Promise<MonitorSnapshot>;
+    openLogDir(): Promise<{ ok: boolean; path: string }>;
+    /** 状态变了（扫描开始/结束、目录消失、新增重复…）就广播一份快照 */
+    onChanged(cb: (snap: MonitorSnapshot) => void): () => void;
+  };
+  /**
+   * 原生文件 / 文件夹选择。「导入音频文件」「导入文件夹」两个菜单项用。
+   * 选完不在这里写库 —— 一律走拖放那套弹窗（挂法 / 绑封面歌词都在那边）。
+   */
+  dialog: {
+    /** 多选音频文件。取消返回空表 */
+    pickAudioFiles(): Promise<string[]>;
+    /** 选一个文件夹并扫出未登记的音频；recursive 由界面复选框决定 */
+    pickAudioFolder(recursive: boolean): Promise<FolderScanResult>;
   };
   app: {
     /** 界面语言：主进程要用它拼窗口标题、文件对话框、网易云提示 */

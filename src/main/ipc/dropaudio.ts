@@ -27,6 +27,10 @@ import { createTrack } from './tracks';
  * 作品本身仍走 createTrack（空分析档案一起建），音频仍走 saveRecording
  * （格式探测、主文件指针、音质挂在演奏版本下面，都是那一条路）。
  * 这里只多做三件事：只收音频、按哈希/路径跳过已登记的、按用户选的挂法分组。
+ *
+ * `matchByPathOnly`：只按**路径**判重复，字节相同的另一份照常登记。
+ * 只有监控目录用它 —— 那边要自己区分「移动」「重复」两种情形，
+ * 而且用户明确要「先登记再提醒」。拖放走默认（哈希也算重复），怕用户手抖拖重。
  */
 
 export interface DropImportResult {
@@ -57,7 +61,14 @@ function foldCase() {
   return process.platform === 'win32';
 }
 
-function findExisting(db: Database.Database, hash: string, absPath: string): ExistingHit | null {
+/**
+ * 库里有没有这个文件。
+ *
+ * `hash` 传 `null` = 只按路径判重（监控目录要自己区分「移动」与「重复」两种情形，
+ * 见 `importDroppedAudio` 的 `matchByPathOnly`）。哈希那一支在 SQL 里是
+ * `file_hash = NULL`，NULL 比较恒不成立，所以自然就只剩路径匹配。
+ */
+function findExisting(db: Database.Database, hash: string | null, absPath: string): ExistingHit | null {
   // 访达所在的磁盘区分大小写，不能把路径折成小写再比；Windows 则必须折
   const slash = absPath.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
   const key = foldCase() ? slash.toLowerCase() : slash;
@@ -110,7 +121,7 @@ function backfillHash(db: Database.Database, hit: ExistingHit, hash: string) {
   );
 }
 
-function probePatch(file: string, hash: string | null): Pick<
+export function probePatch(file: string, hash: string | null): Pick<
   RecordingPatch,
   'filePath' | 'fileHash' | 'durationMs' | 'format' | 'sampleRate' | 'channels' | 'bits'
 > {
@@ -151,12 +162,13 @@ function forgetTrack(db: Database.Database, id: string) {
 
 export async function importDroppedAudio(
   ctx: Ctx,
-  input: { paths?: unknown; mode?: unknown; untitled?: unknown }
+  input: { paths?: unknown; mode?: unknown; untitled?: unknown; matchByPathOnly?: unknown }
 ): Promise<DropImportResult> {
   const mode = (['versions', 'variants', 'tracks'] as const).includes(input?.mode as DropMode)
     ? (input.mode as DropMode)
     : 'tracks';
   const untitled = String(input?.untitled ?? '').trim();
+  const matchByPathOnly = input?.matchByPathOnly === true;
   const split = splitDroppedPaths(Array.isArray(input?.paths) ? input.paths : [], { foldCase: foldCase() });
   const result: DropImportResult = {
     tracks: [],
@@ -179,7 +191,7 @@ export async function importDroppedAudio(
       console.error('[drop] 读文件失败：', abs, err);
       continue;
     }
-    const hit = findExisting(ctx.db, hash, abs);
+    const hit = findExisting(ctx.db, matchByPathOnly ? null : hash, abs);
     if (hit) backfillHash(ctx.db, hit, hash);
     items.push({
       path: abs,

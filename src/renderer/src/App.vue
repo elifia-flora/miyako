@@ -38,6 +38,7 @@ import { FACTORY_DEFAULTS } from '@shared/factory-defaults.js';
 import FactoryDefaults from './components/FactoryDefaults.vue';
 import { onFactoryPrefsEvent, syncFactorySnapshot } from './factorySync';
 import RecordingManager from './components/RecordingManager.vue';
+import MonitorDirs from './components/MonitorDirs.vue';
 import AudioMetaDialog from './components/AudioMetaDialog.vue';
 import MetaApplyDialog from './components/MetaApplyDialog.vue';
 import { computeStartBars, formatMs, formatMsShort, tickToBarBeatSub, tickToMs } from '@shared/barbeat.js';
@@ -2341,6 +2342,17 @@ function onGlobalKey(ev: KeyboardEvent) {
     cancelDropChoose();
     return;
   }
+  // 「导入文件夹」那一问：Esc 就是取消，不弹目录框
+  if (ev.key === 'Escape' && folderAsk.value) {
+    ev.preventDefault();
+    folderAsk.value = false;
+    return;
+  }
+  if (ev.key === 'Escape' && showMonitor.value) {
+    ev.preventDefault();
+    showMonitor.value = false;
+    return;
+  }
   if (ev.key === 'Escape' && showPrefs.value && !confirmBox.value) {
     ev.preventDefault();
     void closePrefs();
@@ -2448,6 +2460,12 @@ const menus = computed<any[]>(() => {
       label: t('menu.file'),
       mnemonic: 'F',
       items: [
+        /* 导入两个入口排最前：它们是「把东西放进库里」最短的路。
+           都只选文件，登记仍走拖放那条弹窗（三挂法 / 绑封面歌词都在那边）。 */
+        { label: t('menu.file.importFiles'), action: 'import-files' },
+        { label: t('menu.file.importFolder'), action: 'import-folder' },
+        { label: t('menu.file.monitorDirs'), action: 'monitor-dirs' },
+        { separator: true },
         { label: t('menu.file.register'), accel: 'Ctrl+R', action: 'register' },
         /* 删除只是「归档」（文件进 data/tracks/.archive），彻底删除在「维护」里。
            放在文件菜单、紧接登记下面：它作用的对象是「这份作品」，跟「新建」同一族；
@@ -3071,6 +3089,13 @@ async function onMenuAction(name: string) {
       return newPlaylist();
     case 'register':
       return registerWork();
+    case 'import-files':
+      return void importAudioFiles();
+    case 'import-folder':
+      return askImportFolder();
+    case 'monitor-dirs':
+      showMonitor.value = true;
+      return;
     case 'open-data':
       return api.openDataDir();
     case 'quit':
@@ -3887,6 +3912,82 @@ function recSourceLabel(r: any): string {
 const showRecManager = ref(false);
 const recManagerInitial = ref<string | null>(null);
 
+/* ---------------- 导入入口 / 监控目录 ----------------
+ *
+ * 「导入音频文件」「导入文件夹」**只负责把路径弄到手上**，登记仍走拖放那条：
+ * `openDropDialog('library', paths)` —— 预览、三挂法、绑封面歌词、写库出口，
+ * 全是同一套。菜单只是换了个「怎么选文件」的入口，不是第二条业务流程。
+ */
+const showMonitor = ref(false);
+/** 「导入文件夹」先问一句要不要含子目录，然后才弹系统目录框 */
+const folderAsk = ref(false);
+const folderRecursive = ref(true);
+const folderScanning = ref(false);
+
+async function importAudioFiles() {
+  if (dropBusy.value || dropDialog.value) return;
+  const paths = plainList(await api.dialog.pickAudioFiles().catch(() => []));
+  if (!paths.length) return;
+  await openDropDialog('library', paths, 0);
+}
+
+function askImportFolder() {
+  if (dropBusy.value || dropDialog.value) return;
+  folderAsk.value = true;
+}
+
+/**
+ * 扫文件夹 → 交给同一个预览弹窗。
+ *
+ * 三种「扫完没什么可导」要分开说，不然用户不知道是哪儿的问题：
+ *   - `error`：目录不存在 / 没权限；
+ *   - 扫到 0 个音频：这里根本没音乐；
+ *   - 扫到了但全是已登记：库里有，不用再导。
+ * 截断（大目录只取了前 N 个）也要明说，否则用户以为「怎么少了一半」。
+ */
+async function pickImportFolder() {
+  folderAsk.value = false;
+  if (dropBusy.value || dropDialog.value) return;
+  folderScanning.value = true;
+  try {
+    const res = await api.dialog.pickAudioFolder(folderRecursive.value);
+    if (res?.error) {
+      message.value = { key: res.error };
+      return;
+    }
+    if (!res?.paths?.length) {
+      message.value = { key: res?.scanned ? 'import.scanAllRegistered' : 'import.scanEmpty' };
+      return;
+    }
+    if (res.truncated) message.value = { key: 'import.scanTruncated', vars: { n: res.paths.length } };
+    else if (res.skipped) message.value = { key: 'import.scanSkipped', vars: { n: res.skipped } };
+    await openDropDialog('library', plainList(res.paths), 0);
+  } catch (err: any) {
+    message.value = { key: 'import.scanFailed', vars: { note: String(err?.message ?? err) } };
+  } finally {
+    folderScanning.value = false;
+  }
+}
+
+/**
+ * 监控在后台登记了新作品时，列表要自己长出来。
+ *
+ * 判据是「累计新增数变大了」，不是「收到广播就重查」：扫描期间主进程每 25 个文件
+ * 广播一次，每次都重查列表会把界面拖住。只在真的多了作品时才重拉。
+ */
+let monAddedSeen = -1;
+function onMonitorChanged(snap: any) {
+  if (!snap?.dirs) return;
+  const total = (snap.dirs as any[]).reduce((n, d) => n + (Number(d.added) || 0), 0);
+  if (monAddedSeen < 0) {
+    monAddedSeen = total;
+    return;
+  }
+  if (total > monAddedSeen) {
+    monAddedSeen = total;
+    void loadRows();
+  }
+}
 function openRecManager(recId?: string) {
   if (!detail.value?.id) return;
   // 不传就是「管理整张清单」：默认停在第一条（顺序第一 = 点播放先播的那条）
@@ -4653,6 +4754,8 @@ let unsubHistState: (() => void) | null = null;
 let unsubHistApplied: (() => void) | null = null;
 let unsubHistChanged: (() => void) | null = null;
 let unsubWsChanged: (() => void) | null = null;
+/** 监控广播的退订：窗口反复挂载时不退会叠出多个监听 */
+let unsubMonitor: (() => void) | null = null;
 let unsubOpenGrid: (() => void) | null = null;
 let themeTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -4947,6 +5050,13 @@ onMounted(async () => {
     api.history?.onChanged?.((st: any) => readHistMenu(st)) ?? null;
   void syncHistMenu();
   /**
+   * 监控在后台登记了新作品 → 列表得自己长出来。
+   *
+   * 只订阅，不轮询：主进程状态一变就广播（扫描中每 25 个文件一次），
+   * 这里只在「累计新增数变大」时重拉一次（见 onMonitorChanged）。
+   */
+  unsubMonitor = api.monitor?.onChanged?.((snap: any) => onMonitorChanged(snap)) ?? null;
+  /**
    * 子窗口（歌词播报器 / 网格 / 图片）里按快捷键时，主进程把按键转过来。
    *
    * 这里把它**还原成真的 KeyboardEvent** 再派发到 window，而不是另写一套 switch：
@@ -5102,6 +5212,16 @@ onMounted(async () => {
       if (v) openRecManager();
       else showRecManager.value = false;
       return showRecManager.value;
+    },
+    /** 监控目录窗口：冒烟验「菜单 → 窗口 → 加目录 → 状态色」这条回路 */
+    monitor: (v = true) => {
+      showMonitor.value = !!v;
+      return showMonitor.value;
+    },
+    /** 「导入文件夹」那一问的开合（冒烟验「选目录之前先能选范围」） */
+    folderAsk: (v = true) => {
+      folderAsk.value = !!v;
+      return folderAsk.value;
     },
     /* 播放器此刻挂的地址 / 在播哪个录音版本：
        双击某版试听不改数据库，只能靠这两个值证明「播的确实是那一版」 */
@@ -5278,6 +5398,8 @@ onBeforeUnmount(() => {
   unsubHistChanged = null;
   unsubWsChanged?.();
   unsubWsChanged = null;
+  unsubMonitor?.();
+  unsubMonitor = null;
   unsubOpenGrid?.();
   unsubOpenGrid = null;
   clearTimeout(wsLastTimer);
@@ -6584,6 +6706,29 @@ onBeforeUnmount(() => {
       @close="showRecManager = false"
       @changed="onRecManagerChanged"
     />
+
+    <!-- 监控指定路径的文件变化：目录清单、状态、手动扫描、重复文件 -->
+    <MonitorDirs v-if="showMonitor" @close="showMonitor = false" />
+
+    <!-- 导入文件夹：先定范围（含不含子目录），再弹系统目录框。
+         这一问必须放在选目录之前 —— 选完才问「要不要递归」就得重扫一遍。 -->
+    <div v-if="folderAsk" class="modal-mask above" @click.self="folderAsk = false">
+      <div class="modal confirm folder-ask" role="dialog" aria-modal="true">
+        <h3>{{ t('menu.file.importFolder') }}</h3>
+        <label class="fa-check">
+          <input v-model="folderRecursive" type="checkbox" />
+          <span>{{ t('import.recursive') }}</span>
+        </label>
+        <p class="fa-hint tiny dim">{{ t('import.recursiveHint') }}</p>
+        <div class="confirm-actions drop-actions">
+          <button class="chip" @click="pickImportFolder">{{ t('import.pickFolderTitle') }}</button>
+          <button class="chip" @click="folderAsk = false">{{ t('btn.cancel') }}</button>
+        </div>
+      </div>
+    </div>
+    <div v-if="folderScanning" class="drop-overlay busy" role="status">
+      <div class="drop-card">{{ t('import.scanning') }}</div>
+    </div>
 
     <!-- 侧栏三块标题的右键菜单：播放列表还带新建 / 改名 / 删除；
          泳道方案和词表只有「搜索…」（它们的条目数不多，右键标题只干这一件事）。 -->
@@ -8850,6 +8995,19 @@ html[lang='en'] .k::after { content: ': '; }
 }
 .modal h3 { margin: 0 0 6px; font-size: calc(13px * var(--pf, 1)); font-weight: 500; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+
+/* 「导入文件夹」那一问：只有一个复选框，别把弹窗撑成表单 */
+.folder-ask { width: 420px; }
+.fa-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: calc(11.5px * var(--pf, 1));
+  color: var(--text);
+  cursor: pointer;
+}
+.fa-hint { margin: 5px 0 0; line-height: 1.6; }
 
 /* 设置面板：左边一棵和主侧栏同一套缩进的树 + 右边滚动区。
    左内边距必须是 0。树的位置只认 --side-inset-l / -r；

@@ -23,6 +23,35 @@ const api = {
       return () => ipcRenderer.removeListener('config:scrollbar', h as any);
     },
   },
+  /**
+   * 原生文件 / 文件夹选择。「导入音频文件」「导入文件夹」用。
+   * **只选不写**：选完把路径交回渲染层，走拖放那套三挂法弹窗，写库仍在 drop.*。
+   */
+  dialog: {
+    pickAudioFiles: () => invoke('dialog:pick-audio'),
+    /** 扫出这个目录里库里还没有的音频；recursive 由界面复选框决定 */
+    pickAudioFolder: (recursive: boolean) => invoke('dialog:pick-audio-folder', recursive),
+  },
+  /**
+   * 监控目录：配置存在 config.json 的 `monitor` 段，运行时状态全在主进程。
+   * 每个写操作都回一份**最新快照**，界面拿它整块重画，不自己拼状态。
+   */
+  monitor: {
+    snapshot: () => invoke('monitor:snapshot'),
+    pickDirs: () => invoke('monitor:pick-dirs'),
+    add: (p: string) => invoke('monitor:add', p),
+    remove: (id: string) => invoke('monitor:remove', id),
+    setEnabled: (id: string, on: boolean) => invoke('monitor:set-enabled', id, on),
+    update: (id: string, patch: unknown) => invoke('monitor:update', id, patch),
+    scanNow: (id: string) => invoke('monitor:scan-now', id),
+    resolveDuplicate: (key: string, action: string) => invoke('monitor:resolve-dup', key, action),
+    openLogDir: () => invoke('monitor:open-log-dir'),
+    onChanged: (cb: (snap: unknown) => void) => {
+      const h = (_e: unknown, snap: unknown) => cb(snap);
+      ipcRenderer.on('monitor:changed', h as any);
+      return () => ipcRenderer.removeListener('monitor:changed', h as any);
+    },
+  },
   /** 安装后的默认值：只在开发树里写得回 src/shared/factory-defaults.js。available 为假时界面不画这块。 */
   factory: {
     available: () => invoke('factory:available'),

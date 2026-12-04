@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  dialog,
   ipcMain,
   Menu,
   nativeImage,
@@ -38,9 +39,11 @@ import { HistoryStore, type HistEntry } from './history';
 import { WorkspaceStore, type Layout, type Rect, type UiState } from './workspaces';
 import type { LayoutConfig, LayoutPatch, WinBox } from '../shared/types';
 import { ConfigStore } from './config';
+import { MonitorService, MAX_FOLDER_IMPORT, scanFolderForImport } from './monitor';
 import { factorySourcePath, patchFactoryFile, listFactoryLogs, factoryLogDir } from './factoryFile';
 import { FACTORY_DEFAULTS } from '../shared/factory-defaults.js';
 import * as audioIpc from './ipc/audio';
+import { AUDIO_EXT } from './ipc/audio';
 import * as waveIpc from './ipc/wave';
 import * as searchIpc from './ipc/search';
 import * as neteaseIpc from './ipc/netease';
@@ -187,6 +190,11 @@ let historyStore: HistoryStore | null = null;
 
 /** 工作区（窗口布局快照）与独立网格窗口的引用 */
 let wsStore: WorkspaceStore | null = null;
+/**
+ * 监控目录服务。watcher / 队列 / 定时器全在它里面，
+ * 退出时必须 dispose（`before-quit` 里调），否则句柄拖住进程。
+ */
+let monitorService: MonitorService | null = null;
 let gridWin: BrowserWindow | null = null;
 /**
  * 独立时间线窗口里那条泳道侧栏的宽度与开合。
@@ -1331,6 +1339,25 @@ function registerIpc() {
   const syncByAnalysis = (analysisId?: string | null) =>
     syncTrackJson(analysisId ? trackIdOfAnalysis(handle.db, analysisId) : null);
 
+  /**
+   * 监控目录。
+   *
+   * 配置读写一律经 `ConfigStore`（RULES §32：它是 config.json 的唯一读写方），
+   * 这里只把「怎么扫」的依赖递进去：
+   *   - `ctx()` 给的是库连接 —— 登记仍走 `importDroppedAudio`，和拖放同一条；
+   *   - `syncTrackJson` 就是上面那个镜像出口，别在监控里另写一份；
+   *   - `broadcast` 把快照推给所有窗口（监控弹窗可能开在主窗口里）。
+   *
+   * 日志放在 `userData/logs/`：它属于「这台机器上的运行痕迹」，不进 data/（那是作品内容）。
+   */
+  monitorService = new MonitorService({
+    ctx: { db: handle.db, dataDir },
+    cfg: configStore!,
+    syncJson: (id) => syncTrackJson(id),
+    broadcast: (snap) => broadcast('monitor:changed', snap),
+    logDir: path.join(app.getPath('userData'), 'logs'),
+  });
+
   ipcMain.handle('app:meta', () => buildMeta());
   ipcMain.handle('app:open-data-dir', () => shell.openPath(dataDir));
   ipcMain.handle('config:get', () => configStore!.snapshot());
@@ -1442,6 +1469,76 @@ function registerIpc() {
   ipcMain.handle('drop:commit-detail-audio', async (_e, input) => syncDrop(await commitDetailAudio(ctx(), input ?? {})));
   ipcMain.handle('drop:commit-detail-image', async (_e, input) => syncDrop(await commitDetailImages(ctx(), input ?? {})));
   ipcMain.handle('drop:commit-detail-lyric', async (_e, input) => syncDrop(await commitDetailLyrics(ctx(), input ?? {})));
+
+  /* ---------------- 导入入口（文件 / 文件夹） ----------------
+   *
+   * 两个菜单项都**不在这里登记**：选完把路径交回渲染层，走拖放那套三挂法弹窗。
+   * 这样「拖进来」和「菜单选进来」用的是同一个预览、同一套挂法、同一个写库出口，
+   * 不会出现「拖放的能绑封面、菜单的不能」这种两副面孔。
+   */
+  ipcMain.handle('dialog:pick-audio', async () => {
+    const res = await dialog.showOpenDialog({
+      title: mt('import.pickFilesTitle'),
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: mt('audio.filter.audio'), extensions: AUDIO_EXT.map((e) => e.slice(1)) },
+        { name: mt('audio.filter.all'), extensions: ['*'] },
+      ],
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+  /**
+   * 选文件夹 → 扫出库里还没有的音频 → 交给预览弹窗。
+   *
+   * 页面上的「包含子目录」复选框决定 recursive；默认递归（需求里勾选即递归）。
+   * 上限 `MAX_FOLDER_IMPORT`：那个预览弹窗是逐行渲染的，几千行会把界面拖死，
+   * 截断了就明说「这一批先导这些」，用户再点一次即可。
+   */
+  ipcMain.handle('dialog:pick-audio-folder', async (_e, recursive) => {
+    const res = await dialog.showOpenDialog({
+      title: mt('import.pickFolderTitle'),
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || !res.filePaths.length) {
+      return { paths: [], scanned: 0, skipped: 0, truncated: false, error: null };
+    }
+    return scanFolderForImport(ctx(), {
+      path: res.filePaths[0],
+      recursive: recursive !== false,
+      limit: MAX_FOLDER_IMPORT,
+    });
+  });
+
+  /* ---------------- 监控目录 ----------------
+   *
+   * 一层薄壳：校验与状态全在 MonitorService 里。这里只负责
+   * 「参数怎么从 IPC 变成普通值」和「返回最新快照」——
+   * 界面每次操作后都拿同一份快照重画，不自己拼状态，避免两边说法不一致。
+   */
+  const mon = () => monitorService!;
+  ipcMain.handle('monitor:snapshot', () => mon().snapshot());
+  ipcMain.handle('monitor:pick-dirs', async () => {
+    const res = await dialog.showOpenDialog({
+      title: mt('mon.pickTitle'),
+      properties: ['openDirectory', 'multiSelections'],
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+  ipcMain.handle('monitor:add', (_e, p) => mon().add(String(p ?? '')));
+  ipcMain.handle('monitor:remove', (_e, id) => mon().remove(String(id ?? '')));
+  ipcMain.handle('monitor:set-enabled', (_e, id, on) => mon().setEnabled(String(id ?? ''), on === true));
+  ipcMain.handle('monitor:update', (_e, id, patch) => mon().update(String(id ?? ''), patch ?? {}));
+  ipcMain.handle('monitor:scan-now', (_e, id) => mon().scanNow(String(id ?? '')));
+  ipcMain.handle('monitor:resolve-dup', (_e, key, action) => mon().resolveDuplicate(String(key ?? ''), String(action ?? '')));
+  ipcMain.handle('monitor:open-log-dir', async () => {
+    const dir = path.dirname(mon().logFile);
+    fs.mkdirSync(dir, { recursive: true });
+    const err = await shell.openPath(dir);
+    return err ? { ok: false, path: dir } : { ok: true, path: dir };
+  });
+  // 建好之后按配置接回监控。放在这里而不是 registerIpc 开头：库和配置都已经就绪
+  monitorService.start();
+
   ipcMain.handle('tracks:rename', (_e, id, title) => {
     const r = tracks.renameTrack(ctx(), id, title);
     if (r) syncTrackJson(r.id);
@@ -2746,6 +2843,17 @@ app.on('before-quit', () => {
     historyStore?.flush();
   } catch (e) {
     console.error('[history] 退出前写盘失败', e);
+  }
+  /**
+   * 监控句柄必须在这里放掉。
+   * `fs.watch(..., {persistent:false})` 不会拖住事件循环，但句柄本身还在系统里 ——
+   * 不放掉，Windows 上会占着目录（用户想改名 / 删目录时会被拒）。
+   * 还没跑完的扫描任务在 `stopped` 之后会自己收手。
+   */
+  try {
+    monitorService?.dispose();
+  } catch (e) {
+    console.error('[monitor] 退出前释放监控失败', e);
   }
 });
 
