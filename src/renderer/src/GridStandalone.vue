@@ -15,6 +15,7 @@ import TransportBar from './components/TransportBar.vue';
 import { loadTrack } from './audio/store.js';
 import { timelineDurationMs } from '@shared/timeline-clock.js';
 import { applyLocaleToDom, locale, t } from './i18n';
+import { applyPanelVars, readPanelFont } from './panelFont';
 
 const api = (window as any).api;
 const params = new URLSearchParams(location.hash.replace(/^#/, '').split('?')[1] ?? '');
@@ -24,6 +25,14 @@ const meta = ref<any>(null);
 const detail = ref<any>(null);
 const viewId = ref(params.get('view') ?? '');
 const zoom = ref(1);
+const gridFont = ref(readPanelFont().grid);
+applyPanelVars(readPanelFont());
+function onPanelFontStorage(ev: StorageEvent) {
+  if (ev.key && ev.key !== 'ma-panel-font') return;
+  const font = readPanelFont();
+  gridFont.value = font.grid;
+  applyPanelVars(font);
+}
 const error = ref('');
 
 const currentView = computed(() => meta.value?.views.find((v: any) => v.id === viewId.value) ?? null);
@@ -63,6 +72,7 @@ function onUnitChange(u: 'bar' | 'beat' | 'half') {
 /** `storage` 事件只在**别的窗口**改 localStorage 时触发，正好是主窗口切单位那一刻 */
 function onStorage(e: StorageEvent) {
   if (e.key === UNIT_KEY) unit.value = readUnit();
+  onPanelFontStorage(e);
 }
 
 /* ---------------- 左侧栏：显示开关 + 可拖宽 ---------------- */
@@ -289,6 +299,8 @@ onBeforeUnmount(() => {
           :view="currentView"
           :title="detail.title"
           :unit="unit"
+          :font-scale="gridFont"
+          :style="{ '--pf-grid': gridFont }"
           @unit-change="onUnitChange"
           @changed="refresh"
         />

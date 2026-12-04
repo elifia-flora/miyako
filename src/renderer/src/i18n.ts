@@ -19,17 +19,30 @@ import {
 import { FACTORY_DEFAULTS } from '@shared/factory-defaults.js';
 
 const STORAGE_KEY = 'ma-lang';
+const FOLLOW = 'system';
 
-/** 首次启动按系统语言猜；用户选过就以用户为准 */
-function initialLocale(): string {
-  const stored = localStorage.getItem(STORAGE_KEY);
-  if (isLocale(stored)) return stored;
-  if (isLocale(FACTORY_DEFAULTS.lang)) return FACTORY_DEFAULTS.lang;
+function systemLocale(): string {
   const nav = typeof navigator === 'undefined' ? [] : navigator.languages ?? [navigator.language];
   return guessLocale(nav) ?? DEFAULT_LOCALE;
 }
 
-export const locale = ref<string>(initialLocale());
+/**
+ * 没选过时跟着默认值。默认值是 system（或还没写过）就用系统语言。
+ * 选过具体语言就固定；选过「跟随系统」则每次启动再猜一次。
+ */
+function initialLocale(): { follow: boolean; locale: string } {
+  const stored = localStorage.getItem(STORAGE_KEY);
+  if (stored === FOLLOW) return { follow: true, locale: systemLocale() };
+  if (isLocale(stored)) return { follow: false, locale: stored };
+  const d = FACTORY_DEFAULTS.lang;
+  if (d === FOLLOW || !isLocale(d)) return { follow: true, locale: systemLocale() };
+  return { follow: false, locale: d };
+}
+
+const initial = initialLocale();
+/** 为真时界面语言跟着系统，选项里高亮「跟随系统」而不是某一种语言 */
+export const langFollow = ref(initial.follow);
+export const locale = ref<string>(initial.locale);
 
 export function t(key: string, vars?: Record<string, unknown>): string {
   return translate(locale.value, key, vars);
@@ -45,7 +58,17 @@ export function tn(key: string, n: number): string {
  * 网易云提示语都在主进程里拼，不通知就会中英文混着出现）。
  */
 export function setLocale(v: string): string {
+  if (v === FOLLOW) {
+    const next = systemLocale();
+    langFollow.value = true;
+    locale.value = next;
+    localStorage.setItem(STORAGE_KEY, FOLLOW);
+    document.documentElement.lang = htmlLang(next);
+    (window as any).api?.app?.setLocale?.(next);
+    return next;
+  }
   const next = normalizeLocale(v) ?? DEFAULT_LOCALE;
+  langFollow.value = false;
   locale.value = next;
   localStorage.setItem(STORAGE_KEY, next);
   document.documentElement.lang = htmlLang(next);

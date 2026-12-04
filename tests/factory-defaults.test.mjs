@@ -7,6 +7,8 @@ import {
   parseFactorySource,
   patchFromFields,
   serializeFactory,
+  diffFactoryPatch,
+  pruneFactoryLogNames,
 } from '../src/shared/factory-file.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,4 +41,25 @@ test('只合并勾选的那几项，旁边的数还在', () => {
 test('写回去再读，对象不变', () => {
   const again = parseFactorySource(serializeFactory(FACTORY_DEFAULTS));
   assert.deepEqual(again, FACTORY_DEFAULTS);
+});
+
+test('写入计数只算对话框里的项目，没变的不算变更', () => {
+  const { patch } = patchFromFields(['zoom', 'font'], {
+    zoom: FACTORY_DEFAULTS.zoom,
+    font: 'mono',
+  });
+  const diff = diffFactoryPatch(FACTORY_DEFAULTS, patch);
+  assert.equal(diff.n, 2);
+  assert.deepEqual(diff.changes.map((c) => c.id), ['font']);
+  assert.equal(diff.changes[0].before, 'ui');
+  assert.equal(diff.changes[0].after, 'mono');
+});
+
+test('变更日志只留最近十份', () => {
+  const names = Array.from({ length: 12 }, (_, i) => `202601${String(i + 1).padStart(2, '0')}-120000-000.json`);
+  const { keep, drop } = pruneFactoryLogNames(names, 10);
+  assert.equal(keep.length, 10);
+  assert.deepEqual(drop, names.slice(0, 2));
+  assert.equal(keep[0], names[2]);
+  assert.equal(keep[9], names[11]);
 });

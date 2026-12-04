@@ -7472,13 +7472,14 @@ export async function runSmoke(H: SmokeHost) {
     { langChips: meterUI?.langChips }
   );
   check(
-    '曲目树表头收成 7 列：曲名 / 拍号 / BPM / 时期 / 流派 / 调性（时长、段落数、标签数都删了）',
+    '曲目树表头默认 8 列：曲名 / 完成度 / 拍号 / BPM / 时期 / 流派 / 调性（时长、段落数、标签数都删了）',
     Array.isArray(meterUI?.headCols) &&
-      meterUI.headCols.length === 7 &&
+      meterUI.headCols.length === 8 &&
       meterUI.headCols[1] === '曲名' &&
+      meterUI.headCols[2] === '完成度' &&
       !meterUI.headCols.some((c: string) => /时长|段落|标签/.test(c)) &&
-      meterUI?.rowCols === 7 &&
-      meterUI?.headColCount === 7,
+      meterUI?.rowCols === 8 &&
+      meterUI?.headColCount === 8,
     { head: meterUI?.headCols, rowCols: meterUI?.rowCols }
   );
 

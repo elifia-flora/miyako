@@ -33,11 +33,12 @@ import * as vocabIpc from './ipc/vocab';
 import * as chordSymbols from './ipc/chords';
 import * as movementMarkings from './ipc/movement';
 import * as analysisIpc from './ipc/analysis';
+import { bumpProgressByAnalysis, bumpProgressIfRaw } from './ipc/progress';
 import { HistoryStore, type HistEntry } from './history';
 import { WorkspaceStore, type Layout, type Rect, type UiState } from './workspaces';
 import type { LayoutConfig, LayoutPatch, WinBox } from '../shared/types';
 import { ConfigStore } from './config';
-import { factorySourcePath, patchFactoryFile } from './factoryFile';
+import { factorySourcePath, patchFactoryFile, listFactoryLogs, factoryLogDir } from './factoryFile';
 import { FACTORY_DEFAULTS } from '../shared/factory-defaults.js';
 import * as audioIpc from './ipc/audio';
 import * as waveIpc from './ipc/wave';
@@ -1364,6 +1365,13 @@ function registerIpc() {
     const err = await shell.openPath(file);
     return err ? { ok: false, code: 'packaged', path: file } : { ok: true, path: file };
   });
+  ipcMain.handle('factory:logs', () => listFactoryLogs());
+  ipcMain.handle('factory:open-log-dir', async () => {
+    const dir = factoryLogDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const err = await shell.openPath(dir);
+    return err ? { ok: false, path: dir } : { ok: true, path: dir };
+  });
   ipcMain.handle('app:reload-vocab', () => {
     vocab = loadVocab(dataDir);
     return syncVocab(handle.db, vocab);
@@ -1472,10 +1480,12 @@ function registerIpc() {
   ipcMain.handle('analysis:get', (_e, trackId) => analysisIpc.getAnalysis(ctx(), trackId));
   ipcMain.handle('analysis:setMarkers', (_e, id, kind, ms) => {
     analysisIpc.setMarkers(ctx(), id, kind, ms);
+    bumpProgressByAnalysis(handle.db, id);
     syncByAnalysis(id);
   });
   ipcMain.handle('analysis:upsertEvent', (_e, e) => {
     const r = analysisIpc.upsertEvent(ctx(), e);
+    bumpProgressByAnalysis(handle.db, e?.analysisId);
     syncByAnalysis(e?.analysisId);
     return r;
   });
@@ -1483,20 +1493,24 @@ function registerIpc() {
     // 先反查再删：删掉之后事件行没了，就找不到它属于哪首曲目了
     const trackId = trackIdOfEvent(handle.db, id);
     analysisIpc.deleteEvent(ctx(), id);
+    bumpProgressIfRaw(handle.db, trackId);
     syncTrackJson(trackId);
   });
   ipcMain.handle('analysis:writeRange', (_e, p) => {
     const r = analysisIpc.writeRange(ctx(), p);
+    if ((r?.inserted ?? 0) + (r?.removed ?? 0) + (r?.trimmed ?? 0) > 0) bumpProgressByAnalysis(handle.db, p?.analysisId);
     syncByAnalysis(p?.analysisId);
     return r;
   });
   ipcMain.handle('analysis:resize', (_e, p) => {
     const r = analysisIpc.resizeRange(ctx(), p);
+    bumpProgressByAnalysis(handle.db, p?.analysisId);
     syncByAnalysis(p?.analysisId);
     return r;
   });
   ipcMain.handle('analysis:clearRange', (_e, p) => {
     const r = analysisIpc.clearRange(ctx(), p);
+    if ((r?.removed ?? 0) + (r?.trimmed ?? 0) > 0) bumpProgressByAnalysis(handle.db, p?.analysisId);
     syncByAnalysis(p?.analysisId);
     return r;
   });
@@ -1505,11 +1519,13 @@ function registerIpc() {
       (ids ?? []).map((id: string) => trackIdOfEvent(handle.db, id)).filter(Boolean) as string[]
     );
     const n = analysisIpc.deleteEvents(ctx(), ids);
+    if (n > 0) for (const t of trackIds) bumpProgressIfRaw(handle.db, t);
     for (const t of trackIds) syncTrackJson(t);
     return n;
   });
   ipcMain.handle('analysis:moveEvents', (_e, id, moves) => {
     const r = analysisIpc.moveEvents(ctx(), { analysisId: id, moves });
+    if ((r?.moved ?? 0) > 0) bumpProgressByAnalysis(handle.db, id);
     syncByAnalysis(id);
     return r;
   });
@@ -1519,11 +1535,13 @@ function registerIpc() {
   ipcMain.handle('audio:resolveRecording', (_e, trackId, recId) => audioIpc.resolveRecordingAudio(ctx(), trackId, recId));
   ipcMain.handle('audio:pick', (e, trackId) => {
     const r = audioIpc.pickAudio(ctx(), trackId);
+    bumpProgressIfRaw(handle.db, trackId);
     syncTrackJson(trackId);
     return r;
   });
   ipcMain.handle('audio:setPath', (_e, trackId, filePath) => {
     const r = audioIpc.setAudioPath(ctx(), trackId, filePath);
+    bumpProgressIfRaw(handle.db, trackId);
     syncTrackJson(trackId);
     return r;
   });
@@ -1801,6 +1819,7 @@ function registerIpc() {
   ipcMain.handle('win:overlay-open', () => !!overlayWin && !overlayWin.isDestroyed());
   ipcMain.handle('analysis:replaceEvents', (_e, id, events) => {
     const r = analysisIpc.replaceEvents(ctx(), id, events);
+    bumpProgressByAnalysis(handle.db, id);
     syncByAnalysis(id);
     return r;
   });

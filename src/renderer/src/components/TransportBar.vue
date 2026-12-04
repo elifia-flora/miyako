@@ -861,6 +861,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .transport {
+  --pf: var(--pf-transport, 1);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -868,7 +869,7 @@ onBeforeUnmount(() => {
   padding: 0 10px;
   border-top: 1px solid var(--line);
   background: var(--surface);
-  font-size: 11px;
+  font-size: calc(11px * var(--pf, 1));
   min-width: 0;
   white-space: nowrap;
 }
@@ -883,11 +884,11 @@ onBeforeUnmount(() => {
 .tc { color: var(--text); min-width: 62px; }
 .tc.dim { color: var(--text-dim); }
 /* 仅时间线：总长可点开手改；按钮形态与只读读数同宽，不撑动播放条 */
-.dur-btn { padding: 0; text-align: left; font-size: 11px; }
+.dur-btn { padding: 0; text-align: left; font-size: calc(11px * var(--pf, 1)); }
 .dur-btn:hover { color: var(--text); text-decoration: underline dotted; }
 .dur-input {
   width: 70px; height: 20px; padding: 0 3px;
-  font-size: 11px; background: var(--surface); color: var(--text);
+  font-size: calc(11px * var(--pf, 1)); background: var(--surface); color: var(--text);
   border: 1px solid var(--accent); border-radius: 2px;
 }
 /* 不是错误也不是警告：只是说明这条时间线不发声、没有和外部播放同步 */
@@ -919,7 +920,7 @@ onBeforeUnmount(() => {
   height: 22px; min-width: 0; padding: 0 3px 0 2px;
   border: 1px solid var(--line); border-radius: 3px;
   background: var(--surface-2); color: var(--text);
-  font-size: 11px;
+  font-size: calc(11px * var(--pf, 1));
 }
 .time-btn:hover { border-color: var(--line-strong); }
 /* 格式图标：点它换格式。做小、做淡，别和读数抢注意力 */
@@ -938,11 +939,11 @@ onBeforeUnmount(() => {
 /* 行内编辑：和读数同宽同字号，落点不跳 */
 .time-input {
   width: 84px; height: 18px; padding: 0 3px;
-  font-size: 11px; text-align: center;
+  font-size: calc(11px * var(--pf, 1)); text-align: center;
   color: var(--text); background: var(--surface);
   border: 1px solid var(--accent); border-radius: 2px;
 }
-.fps { height: 20px; padding: 0 6px; font-size: 10.5px; min-width: 0; }
+.fps { height: 20px; padding: 0 6px; font-size: calc(10.5px * var(--pf, 1)); min-width: 0; }
 .fps.on, .metro.on { border-color: var(--accent); color: var(--accent); background: var(--sel-bg); }
 
 /* ---- 速度 / 拍号 / Tap / 节拍器 ---- */
@@ -953,7 +954,7 @@ onBeforeUnmount(() => {
 }
 .tempo-cell { cursor: pointer; }
 .tempo-cell:hover { background: var(--sel-bg); }
-.mini-label { font-size: 9px; color: var(--text-faint); }
+.mini-label { font-size: calc(9px * var(--pf, 1)); color: var(--text-faint); }
 .tempo-val { min-width: 48px; text-align: right; }
 .meter-cell .num { min-width: 32px; text-align: center; }
 .tap { height: 22px; padding: 0 8px; min-width: 0; }
@@ -979,12 +980,12 @@ onBeforeUnmount(() => {
 .tp-pop button {
   display: flex; align-items: center; gap: 6px;
   text-align: left; padding: 4px 8px; border-radius: 3px;
-  color: var(--text); font-size: 11px; white-space: nowrap;
+  color: var(--text); font-size: calc(11px * var(--pf, 1)); white-space: nowrap;
 }
 .tp-pop button:hover { background: var(--sel-bg); }
 .tp-pop button.on { color: var(--accent); }
 .metro-pop { min-width: 188px; padding: 8px; gap: 8px; }
-.metro-pop .metro-row { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-dim); }
+.metro-pop .metro-row { display: flex; align-items: center; gap: 8px; font-size: calc(11px * var(--pf, 1)); color: var(--text-dim); }
 .metro-pop .metro-row input[type='range'] {
   flex: 1; min-width: 0;
   accent-color: var(--accent);
@@ -998,25 +999,25 @@ onBeforeUnmount(() => {
 
 /* ---- 原点 / 跟随 / 主输出（原功能） ---- */
 .offset { display: inline-flex; align-items: center; gap: 4px; flex: none; }
-.offset input { width: 58px; height: 20px; padding: 0 4px; font-size: 11px; }
+.offset input { width: 58px; height: 20px; padding: 0 4px; font-size: calc(11px * var(--pf, 1)); }
 .mini {
   height: 20px; min-width: 20px; padding: 0 5px;
   border: 1px solid var(--line); border-radius: 3px;
   color: var(--text-dim); background: var(--surface-2);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--pf, 1));
 }
 .mini:hover:not(:disabled) { color: var(--text); border-color: var(--line-strong); }
 .mini:disabled { opacity: 0.4; cursor: default; }
 .mini.wide { padding: 0 8px; }
 .grow { flex: 0 1 14px; }
 .warn { color: var(--warn); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tiny { font-size: 10.5px; }
+.tiny { font-size: calc(10.5px * var(--pf, 1)); }
 
 .chip.on { border-color: var(--accent); color: var(--text); background: var(--sel-bg); }
 
 /* ---- 主输出推子 ---- */
 .gain { display: inline-flex; align-items: center; gap: 6px; flex: none; }
-.gain-tag { font-size: 10px; letter-spacing: 0.04em; }
+.gain-tag { font-size: calc(10px * var(--pf, 1)); letter-spacing: 0.04em; }
 .fader {
   position: relative;
   width: 76px; height: 14px;
@@ -1060,10 +1061,10 @@ onBeforeUnmount(() => {
   border-radius: 6px; box-shadow: var(--shadow);
   color: var(--text);
 }
-.tp-dialog h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
-.tp-body { margin: 0 0 10px; font-size: 11.5px; color: var(--text-dim); line-height: 1.5; }
-.tp-input-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
-.tp-input-row input { flex: 1; height: 24px; padding: 0 6px; font-size: 12px; }
-.tp-err { margin: 6px 0 0; color: var(--warn); font-size: 11px; }
+.tp-dialog h3 { margin: 0 0 8px; font-size: calc(13px * var(--pf, 1)); font-weight: 600; }
+.tp-body { margin: 0 0 10px; font-size: calc(11.5px * var(--pf, 1)); color: var(--text-dim); line-height: 1.5; }
+.tp-input-row { display: flex; align-items: center; gap: 8px; font-size: calc(11.5px * var(--pf, 1)); }
+.tp-input-row input { flex: 1; height: 24px; padding: 0 6px; font-size: calc(12px * var(--pf, 1)); }
+.tp-err { margin: 6px 0 0; color: var(--warn); font-size: calc(11px * var(--pf, 1)); }
 .tp-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 </style>

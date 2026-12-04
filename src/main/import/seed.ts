@@ -158,6 +158,7 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
           credits: doc.credits ?? null,
           links: doc.links ?? null,
           moods: doc.moods ?? [],
+          ...(typeof doc.progress === 'string' && doc.progress.trim() ? { progress: doc.progress.trim() } : {}),
           // 封面 / 歌词：路径相对 data 目录，或者相对素材目录
           covers: doc.covers ?? null,
           lyrics: doc.lyrics ?? null,

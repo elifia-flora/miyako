@@ -5,8 +5,8 @@
  * 必须是 JSON（不要注释、不要尾逗号），否则写回会停下来，避免盖掉手改。
  */
 export const FACTORY_DEFAULTS = {
-  "lang": "zh",
-  "themeMode": "light",
+  "lang": "system",
+  "themeMode": "system",
   "dropGlass": "list",
   "sideInset": {
     "light": {
@@ -30,6 +30,50 @@ export const FACTORY_DEFAULTS = {
     "scrollMs": 300
   },
   "zoom": 1.4,
+  "panelFont": {
+    "side": 1,
+    "library": 1,
+    "detail": 1,
+    "grid": 1,
+    "transport": 1,
+    "status": 1
+  },
+  "libraryCols": [
+    {
+      "id": "title",
+      "on": true
+    },
+    {
+      "id": "meter",
+      "on": true
+    },
+    {
+      "id": "bpm",
+      "on": true
+    },
+    {
+      "id": "period",
+      "on": true
+    },
+    {
+      "id": "genre",
+      "on": true
+    },
+    {
+      "id": "key",
+      "on": true
+    },
+    {
+      "id": "progress",
+      "on": true
+    }
+  ],
+  "progressColor": {
+    "raw": "",
+    "wip": "",
+    "polish": "",
+    "done": ""
+  },
   "font": "ui",
   "tplFont": "sans",
   "numeral": "han",

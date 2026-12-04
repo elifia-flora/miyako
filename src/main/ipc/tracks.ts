@@ -122,6 +122,7 @@ function movementRowsOf(
       // subForm 是旧键：迁移前写下的档案也认，读出来统一成 subType
       subType: mex?.subType ?? mex?.subForm ?? null,
       tempoTerm: mex?.tempoTerm ?? null,
+      progress: typeof mex?.progress === 'string' && mex.progress ? mex.progress : null,
     });
     out.set(m.parent_id, list);
   }
@@ -376,6 +377,7 @@ export function listTracks({ db, dataDir }: ListCtx, q: TrackQuery = {}): TrackR
       sectionCount: r.analysis_id ? (countSection.get(r.analysis_id) as any).c : 0,
       tagCount: (countTags.get(r.id) as any).c,
       keys,
+      progress: typeof extra?.progress === 'string' && extra.progress ? extra.progress : null,
       hasAudio: hasPlayableAudio(dataDir, r.title, r.file_path),
       neteaseUrl: netease,
       recordingVersions: recByTrack.get(r.id) ?? [],
@@ -453,6 +455,7 @@ export function getTrack({ db, dataDir }: ListCtx, id: string): TrackDetail | nu
     keys: analysisRow
       ? (db.prepare(`SELECT key_name FROM analysis_marker WHERE analysis_id=? AND kind='key' ORDER BY tick`).all(analysisRow.id) as any[]).map((k) => k.key_name)
       : [],
+    progress: typeof extra.progress === 'string' && extra.progress ? extra.progress : null,
     hasAudio: hasPlayableAudio(dataDir, row.title, row.file_path),
     neteaseUrl: extra?.links?.netease ?? null,
     recordingVersions: recordings.map((r) => {
@@ -613,7 +616,7 @@ export function createTrack(
                          duration_ms, file_path, file_hash, notes, extra, added_at, updated_at)
       VALUES (@id, @parentId, @title, NULL, @titleSort, NULL, NULL, NULL, NULL, NULL,
               NULL, NULL, NULL, NULL, @extra, @now, @now)
-    `).run({ id, parentId, title, titleSort: title.toLowerCase(), extra: JSON.stringify({ source: 'manual' }), now });
+    `).run({ id, parentId, title, titleSort: title.toLowerCase(), extra: JSON.stringify({ source: 'manual', progress: 'raw' }), now });
 
     /**
      * 拍号 / 速度一律留空：新建 = 还没量过，不是「4/4 · 120」。
@@ -802,6 +805,12 @@ export function updateTrack({ db, dataDir }: ListCtx, id: string, patch: TrackPa
       }
     }
     if (p.tempoTerm !== undefined) put('tempoTerm', String(p.tempoTerm ?? '').trim());
+    if (p.progress !== undefined) put('progress', String(p.progress ?? '').trim());
+    const substantive = Object.keys(p).some((k) => k !== 'title' && k !== 'progress' && (p as any)[k] !== undefined);
+    if (p.progress === undefined && substantive && extra.progress === 'raw') {
+      extra.progress = 'wip';
+      extraTouched = true;
+    }
     if (p.instrumentationAbstract !== undefined) {
       put('instrumentationAbstract', String(p.instrumentationAbstract ?? '').trim());
     }

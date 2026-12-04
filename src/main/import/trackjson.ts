@@ -165,6 +165,8 @@ export function buildTrackDoc(db: Database.Database, trackId: string): any | nul
     },
     period: str(t.period),
     genre: str(t.genre),
+    /** 完成度：raw / wip / polish / done，或用户自造的词。老档案没有就是 null */
+    progress: str(extra.progress),
     /**
      * 体裁 / 曲式：写的是**词表 id**，不是显示名。
      * 显示名跟着界面语言走（交响曲 / Symphony），写进档案就变成了「某一刻的中文」，

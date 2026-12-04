@@ -60,7 +60,23 @@ const props = defineProps<{
   title: string;
   /** 格单位由外层菜单驱动：双向同步，菜单里的勾选和工具栏的高亮必须是同一个值 */
   unit?: 'bar' | 'beat' | 'half';
+  /** 时间线字号倍率。只放大画出来的字和行高，不缩放画布位图 */
+  fontScale?: number;
 }>();
+function gridFontScale() {
+  const s = Number(props.fontScale);
+  return s >= 0.8 && s <= 1.8 ? s : 1;
+}
+function chordPx() {
+  return Math.round(12.5 * gridFontScale() * 10) / 10;
+}
+function laneRowMax() {
+  return Math.round(chordPx() * 1.75);
+}
+function rulerFont() {
+  const px = Math.round(10 * gridFontScale() * 10) / 10;
+  return `${px}px "Cascadia Mono", Consolas, monospace`;
+}
 const emit = defineEmits<{ changed: []; 'unit-change': ['bar' | 'beat' | 'half'] }>();
 
 const WAVE_H = 30;
@@ -84,8 +100,7 @@ const DRAG_MIN_PX = 5;
 /** 左侧泳道标签列的宽度：画布钉在它右边 */
 const LANE_W = 64;
 
-/** 和弦标记字号：10.5 在高 DPI 屏上偏小，读谱和瞄准边缘都得先看得清 */
-const CHORD_FONT_SIZE = 12.5;
+/** 和弦标记字号的基准是 12.5。实际大小见 chordPx()，跟选项里的时间线字号走。 */
 /**
  * 和弦标记用**界面无衬线字体**，不再用等宽。
  *
@@ -96,7 +111,7 @@ const CHORD_FONT_SIZE = 12.5;
  * canvas 读不了 CSS 变量，字体族从 body 的计算样式里取（会跟着设置里的
  * 「无衬线 / 等宽」开关走，`data-font` 变化时 colorCache 作废）。
  */
-function chordFont(c: any, size = CHORD_FONT_SIZE) {
+function chordFont(c: any, size = chordPx()) {
   return `${size}px ${c?.fontFamily || 'system-ui, sans-serif'}`;
 }
 /**
@@ -122,7 +137,7 @@ function paintChordText(ctx: CanvasRenderingContext2D, text: string, x: number, 
     return;
   }
   const base = ctx.font;
-  const size = parseFloat(base) || CHORD_FONT_SIZE;
+  const size = parseFloat(base) || chordPx();
   // 1.25 而不是 1.1：12.5px 下 𝄪 的墨迹只有 3px 宽，放大 10% 等于 0.3px —— 肉眼看不出来。
   // 再大（1.4 以上）就会和字母的 cap height 打架，1.25 是「看得出来但不抢戏」的位置。
   const big = base.replace(/^[\d.]+px/, `${(size * 1.25).toFixed(2)}px`);
@@ -136,8 +151,7 @@ function paintChordText(ctx: CanvasRenderingContext2D, text: string, x: number, 
   ctx.font = base;
 }
 
-/** 刻度、段落、调性这些小字比和弦正文小一号，别抢注意力 */
-const RULER_FONT = '10px "Cascadia Mono", Consolas, monospace';
+/** 刻度、段落、调性这些小字比和弦正文小一号，别抢注意力。字号在 rulerFont()。 */
 /**
  * 泳道行高 = 和弦字号 × 1.75（12.5 → 22）。
  *
@@ -146,7 +160,7 @@ const RULER_FONT = '10px "Cascadia Mono", Consolas, monospace';
  * 上限仍然跟着字号走，而不是让泳道把面板撑满 —— 后者会让内容永远比容器高一点，
  * 右边常驻一条消不掉的滚动条。
  */
-const LANE_ROW_MAX = Math.round(CHORD_FONT_SIZE * 1.75);
+/** 泳道行高上限 = chordPx() × 1.75。见 laneRowMax()。 */
 /** 有音频才画波形带；波形还在解码时先留一条细的占位，避免版式跳一下 */
 const waveH = computed(() => (audio.peaks ? WAVE_H : audio.ready ? 14 : 0));
 const headH = computed(() => waveH.value + RULER_H + SECTION_H + KEY_H);
@@ -619,9 +633,9 @@ const totalWidth = computed(() => totalBars.value * pxPerBar.value);
 const lanesGeom = computed<{ lane: any; y: number; h: number }[]>(() => {
   const list = lanes.value;
   if (!list.length) return [] as { lane: any; y: number; h: number }[];
-  const base = list.map((l: any) => (Number(l.height) > 0 ? Number(l.height) : LANE_ROW_MAX));
+  const base = list.map((l: any) => (Number(l.height) > 0 ? Number(l.height) : laneRowMax()));
   // 最矮的一条压到上限，其它按同一比例缩 —— 相对关系保留，绝对高度受控
-  const k = Math.min(1, LANE_ROW_MAX / Math.min(...base));
+  const k = Math.min(1, laneRowMax() / Math.min(...base));
   let y = headH.value;
   return list.map((l: any, i: number) => {
     const h = Math.max(1, Math.round(base[i] * k));
@@ -1254,7 +1268,7 @@ function buildWaveLayers(c: any) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = c.surface;
     ctx.fillRect(0, 0, w, bandH);
-  ctx.font = RULER_FONT;
+  ctx.font = rulerFont();
     ctx.textBaseline = 'middle';
   }
   const paintText = (t: string) => {
@@ -1400,7 +1414,7 @@ function drawEvent(
    * 而是把字号往下压，最小 9px —— 缩得动就还能读，缩不动才交给右边的 clip 裁。
    */
   const text = String(e.text ?? '');
-  let fsz = CHORD_FONT_SIZE;
+  let fsz = chordPx();
   ctx.font = chordFont(c, fsz);
   const avail = Math.max(0, ew - 7);
   const tw0 = text ? ctx.measureText(text).width : 0;
@@ -1571,7 +1585,7 @@ function drawStickyChip(ctx: any, c: any, kind: BandKind, vl: number, plan: any)
   const y0 = bandStripY(kind);
   const h = bandStripH(kind);
   ctx.save();
-  ctx.font = RULER_FONT;
+  ctx.font = rulerFont();
   // 垫一层底色：底下是段落色带 / 调性线，不垫会读不清
   ctx.fillStyle = kind === 'key' ? c.bg : c.surface;
   ctx.fillRect(vl, y0 + 1, plan.width, h - 2);
@@ -2085,7 +2099,7 @@ function draw() {
 
   ctx.fillStyle = c.bg;
   ctx.fillRect(vl, vt, vw, vh);
-  ctx.font = RULER_FONT;
+  ctx.font = rulerFont();
   ctx.textBaseline = 'middle';
 
   const wave = waveH.value;
@@ -2197,7 +2211,7 @@ function draw() {
    * 信息并不缺，比起压住别人宁可什么也不说。
    */
   ctx.save();
-  ctx.font = RULER_FONT;
+  ctx.font = rulerFont();
   const measureW = (str: string) => ctx.measureText(str).width;
   const stickySection = stickyChipPlan('section', vl, measureW);
   const stickyKey = stickyChipPlan('key', vl, measureW);
@@ -5331,7 +5345,7 @@ onMounted(() => {
       const g = canvas.value?.getContext('2d');
       if (!g) return null;
       g.save();
-      g.font = RULER_FONT;
+      g.font = rulerFont();
       const plan = stickyChipPlan(k, viewLeft.value, (str) => g.measureText(str).width);
       g.restore();
       if (!plan || plan.skipped) {
@@ -5358,7 +5372,7 @@ onMounted(() => {
       return {
         v: box.scrollHeight - box.clientHeight,
         h: box.scrollWidth - box.clientWidth,
-        rowH: LANE_ROW_MAX,
+        rowH: laneRowMax(),
         /** 每条泳道实际用到的高度：等高是要求，冒烟要能逐行核对 */
         lanes: lanesGeom.value.map((g: any) => g.h),
         contentH: totalHeight.value,
@@ -5925,6 +5939,7 @@ watch(selection, () => {
 /* 画布里也有一句话（波形未就绪 / 音频与网格未重叠）。
    canvas 不会因为 Vue 重渲染而重绘，切语言得自己叫一次重绘。 */
 watch(locale, () => scheduleDraw());
+watch(() => props.fontScale, () => scheduleDraw());
 
 /**
  * 「现在选中什么」变了就推给动态操作帮助窗口。
@@ -6477,7 +6492,7 @@ canvas { display: block; cursor: crosshair; touch-action: none; }
 .cell-input {
   position: absolute; z-index: 5; height: 18px;
   /* 跟画布上的和弦文字同一个字号，否则一进输入态字就跳一下 */
-  font-size: 12.5px; padding: 0 4px;
+  font-size: calc(12.5px * var(--pf-grid, 1)); padding: 0 4px;
   border: 1px solid var(--accent); border-radius: 2px;
   background: var(--surface);
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { FACTORY_FIELDS, FACTORY_GROUPS } from '@shared/factory-catalog.js';
 import { patchFromFields } from '@shared/factory-file.js';
 import { t } from '../i18n';
@@ -18,8 +18,16 @@ const presets = ref<Preset[]>([]);
 const mode = ref<Mode>(null);
 const checked = ref<Record<string, boolean>>({});
 const presetName = ref('');
+const presetFind = ref('');
+const presetFindCount = ref(0);
+const presetsEl = ref<HTMLElement | null>(null);
 const msg = ref('');
 const msgBad = ref(false);
+const changes = ref<{ id: string; before: unknown; after: unknown }[]>([]);
+type LogEntry = { file: string; at: string; changes: { id: string; before: unknown; after: unknown }[] };
+const logs = ref<LogEntry[]>([]);
+const showLog = ref(false);
+let presetFindTimer = 0;
 
 const groups = computed(() =>
   FACTORY_GROUPS.map((g) => ({
@@ -83,6 +91,9 @@ function openPush() {
   msg.value = '';
   fillChecks(pushKeys.value);
   presetName.value = '';
+  presetFind.value = '';
+  presetFindCount.value = 0;
+  clearPresetFindMark();
   mode.value = 'push';
 }
 
@@ -90,6 +101,9 @@ function openAuto() {
   msg.value = '';
   fillChecks(autoKeys.value);
   presetName.value = '';
+  presetFind.value = '';
+  presetFindCount.value = 0;
+  clearPresetFindMark();
   mode.value = 'auto';
 }
 
@@ -132,10 +146,107 @@ function removePreset(name: string) {
   saveStore();
 }
 
-function explain(res: { ok?: boolean; code?: string; n?: number }) {
+function labelOf(id: string) {
+  const f = FACTORY_FIELDS.find((x) => x.id === id);
+  return f ? fieldLabel(f) : id;
+}
+
+function fmtVal(v: unknown) {
+  if (v == null) return '—';
+  if (typeof v === 'string') return v === '' ? '""' : v;
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  try {
+    return JSON.stringify(v);
+  } catch {
+    return String(v);
+  }
+}
+
+function clearPresetFindMark() {
+  (CSS as any).highlights?.delete('fd-preset-hit');
+}
+
+function runPresetFind() {
+  presetFindTimer = 0;
+  clearPresetFindMark();
+  const root = presetsEl.value;
+  const q = presetFind.value.trim();
+  if (!root || !q) {
+    presetFindCount.value = 0;
+    return;
+  }
+  const needle = q.toLowerCase();
+  const ranges: Range[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const text = node.nodeValue ?? '';
+      if (!text.trim()) return NodeFilter.FILTER_REJECT;
+      const el = (node as Text).parentElement;
+      if (!el || el.closest('input, textarea, .fd-chip-x')) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  let node: Node | null;
+  while ((node = walker.nextNode())) {
+    const text = node.nodeValue ?? '';
+    const hay = text.toLowerCase();
+    let from = 0;
+    while (from < hay.length) {
+      const i = hay.indexOf(needle, from);
+      if (i < 0) break;
+      const end = i + needle.length;
+      const range = document.createRange();
+      range.setStart(node, i);
+      range.setEnd(node, end);
+      ranges.push(range);
+      from = end;
+    }
+  }
+  presetFindCount.value = ranges.length;
+  if (!ranges.length) return;
+  const HighlightCtor = (window as any).Highlight;
+  if (HighlightCtor && (CSS as any).highlights) {
+    (CSS as any).highlights.set('fd-preset-hit', new HighlightCtor(...ranges));
+  }
+  (ranges[0].startContainer as Text).parentElement?.closest('.fd-chip')?.scrollIntoView({ block: 'nearest' });
+}
+
+function onPresetFind(ev: Event) {
+  presetFind.value = (ev.target as HTMLInputElement).value;
+  if (presetFindTimer) window.clearTimeout(presetFindTimer);
+  presetFindTimer = window.setTimeout(runPresetFind, 150);
+}
+
+async function loadLogs() {
+  try {
+    const res = await api.factory.logs();
+    logs.value = Array.isArray(res) ? res : [];
+  } catch {
+    logs.value = [];
+  }
+}
+
+function formatAt(at: string) {
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return at;
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+async function openLogDir() {
+  try {
+    await api.factory.openLogDir();
+  } catch {
+    /* 目录打不开时按钮还在 */
+  }
+}
+
+function explain(res: { ok?: boolean; code?: string; n?: number; changes?: { id: string; before: unknown; after: unknown }[] }) {
   if (res?.ok) {
-    msg.value = t('prefs.factoryWrote', { n: res.n ?? 0 });
+    changes.value = Array.isArray(res.changes) ? res.changes : [];
+    msg.value = t('prefs.factoryWrote', { n: res.n ?? 0, c: changes.value.length });
     msgBad.value = false;
+    void loadLogs();
     return true;
   }
   msgBad.value = true;
@@ -183,7 +294,25 @@ async function openFile() {
   }
 }
 
-onMounted(loadStore);
+onMounted(() => {
+  loadStore();
+  void loadLogs();
+});
+watch(presets, async () => {
+  if (!presetFind.value.trim()) return;
+  await nextTick();
+  runPresetFind();
+});
+watch(mode, (m) => {
+  if (m) return;
+  presetFind.value = '';
+  presetFindCount.value = 0;
+  clearPresetFindMark();
+});
+onBeforeUnmount(() => {
+  if (presetFindTimer) window.clearTimeout(presetFindTimer);
+  clearPresetFindMark();
+});
 </script>
 
 <template>
@@ -201,12 +330,25 @@ onMounted(loadStore);
     <p class="fd-note">{{ t('prefs.factoryAutoHint') }}</p>
     <button type="button" class="chip" @click="openAuto">{{ t('prefs.factoryAutoPick') }}</button>
     <p v-if="msg" class="fd-msg" :class="{ bad: msgBad }">{{ msg }}</p>
+    <div v-if="logs.length" class="fd-log-actions">
+      <button type="button" class="chip" @click="showLog = true">{{ t('prefs.factoryChangeLog') }}</button>
+      <button type="button" class="chip" @click="openLogDir">{{ t('prefs.factoryOpenLogDir') }}</button>
+    </div>
   </div>
 
   <Teleport to="body">
     <div v-if="mode" class="fd-mask" @click.self="mode = null">
       <div class="fd-dialog" role="dialog" :aria-label="t(mode === 'push' ? 'prefs.factoryDialog' : 'prefs.factoryAutoDialog')">
         <h3>{{ t(mode === 'push' ? 'prefs.factoryDialog' : 'prefs.factoryAutoDialog') }}</h3>
+        <div class="fd-find">
+          <input
+            class="fd-name"
+            :value="presetFind"
+            :placeholder="t('prefs.factoryPresetFind')"
+            @input="onPresetFind"
+          />
+          <p v-if="presetFind.trim() && presetFindCount === 0" class="fd-find-empty">{{ t('prefs.factoryPresetNone') }}</p>
+        </div>
         <div class="fd-preset">
           <input
             v-model="presetName"
@@ -216,7 +358,7 @@ onMounted(loadStore);
           />
           <button type="button" class="chip" @click="savePreset">{{ t('prefs.factoryPresetSave') }}</button>
         </div>
-        <div v-if="presets.length" class="fd-presets">
+        <div v-if="presets.length" ref="presetsEl" class="fd-presets">
           <span v-for="p in presets" :key="p.name" class="fd-chip">
             <button type="button" class="fd-chip-name" @click="loadPreset(p)">{{ p.name }}</button>
             <button type="button" class="fd-chip-x" :aria-label="p.name" @click="removePreset(p.name)">×</button>
@@ -244,6 +386,26 @@ onMounted(loadStore);
       </div>
     </div>
   </Teleport>
+  <Teleport to="body">
+    <div v-if="showLog" class="fd-mask fd-log-mask" @click.self="showLog = false">
+      <div class="fd-dialog" role="dialog" :aria-label="t('prefs.factoryLogTitle')">
+        <h3>{{ t('prefs.factoryLogTitle') }}</h3>
+        <div class="fd-list">
+          <section v-for="entry in logs" :key="entry.file" class="fd-log-batch">
+            <div class="fd-log-time">{{ formatAt(entry.at) }}</div>
+            <section v-for="c in entry.changes" :key="entry.file + c.id" class="fd-log">
+              <div class="fd-log-name">{{ labelOf(c.id) }}</div>
+              <div class="fd-log-line"><span class="k">{{ t('prefs.factoryBefore') }}</span><span class="before">{{ fmtVal(c.before) }}</span></div>
+              <div class="fd-log-line"><span class="k">{{ t('prefs.factoryAfter') }}</span><span class="after">{{ fmtVal(c.after) }}</span></div>
+            </section>
+          </section>
+        </div>
+        <div class="fd-foot">
+          <button type="button" class="chip" @click="showLog = false">{{ t('prefs.close') }}</button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -264,6 +426,28 @@ onMounted(loadStore);
 .fd-auto { margin-top: 16px; }
 .fd-msg { margin: 8px 0 0; font-size: 10.5px; color: var(--accent); }
 .fd-msg.bad { color: var(--warn); }
+.fd-log-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.fd-log-batch { margin-top: 16px; }
+.fd-log-batch:first-child { margin-top: 0; }
+.fd-log-time { font-size: 10.5px; color: var(--text-dim); }
+.fd-find { margin-bottom: 8px; }
+.fd-find .fd-name { width: 100%; box-sizing: border-box; }
+.fd-find-empty { margin: 4px 0 0; font-size: 10.5px; color: var(--text-faint); }
+.fd-log { margin-top: 14px; }
+.fd-log:first-child { margin-top: 4px; }
+.fd-log-name { font-size: 12px; color: var(--text); }
+.fd-log-line {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--text);
+}
+.fd-log-line .k { flex: none; width: 2.5em; color: var(--text-dim); }
+.fd-log-line .before { color: var(--warn); }
+.fd-log-line .after { color: var(--text); }
+.fd-log-line span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.fd-log-mask { z-index: 78; }
 .fd-row {
   display: flex;
   align-items: center;
@@ -395,5 +579,11 @@ onMounted(loadStore);
 .fd-go {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+</style>
+
+<style>
+::highlight(fd-preset-hit) {
+  background-color: color-mix(in srgb, var(--accent) 34%, transparent);
 }
 </style>

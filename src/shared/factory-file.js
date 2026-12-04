@@ -60,6 +60,42 @@ export function setFactoryPath(obj, id, value) {
   return obj;
 }
 
+function canonical(v) {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v && typeof v === 'object') {
+    const out = {};
+    for (const k of Object.keys(v).sort()) out[k] = canonical(v[k]);
+    return out;
+  }
+  return v ?? null;
+}
+
+/** 按对话框里的项目计：写了几项，以及值确实和文件里不同的那些。 */
+export function diffFactoryPatch(current, patch) {
+  const changes = [];
+  let n = 0;
+  for (const field of FACTORY_FIELDS) {
+    if (!hasFactoryPath(patch, field.id)) continue;
+    n += 1;
+    const before = getFactoryPath(current, field.id);
+    const after = getFactoryPath(patch, field.id);
+    if (JSON.stringify(canonical(before)) === JSON.stringify(canonical(after))) continue;
+    changes.push({
+      id: field.id,
+      before: before === undefined ? null : canonical(before),
+      after: after === undefined ? null : canonical(after),
+    });
+  }
+  return { n, changes };
+}
+
+/** 日志文件名按时间排。只留最近 keep 份，更早的名字交回去删。 */
+export function pruneFactoryLogNames(names, keep = 10) {
+  const sorted = [...names].filter((n) => typeof n === 'string' && n.endsWith('.json')).sort();
+  const extra = Math.max(0, sorted.length - keep);
+  return { keep: sorted.slice(extra), drop: sorted.slice(0, extra) };
+}
+
 /** 按勾选的 id，从当前配置里抽出要写入的那一块。不认识的 id 丢掉。 */
 export function patchFromFields(ids, current) {
   const patch = {};

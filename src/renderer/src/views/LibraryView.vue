@@ -10,6 +10,8 @@ import { matchPresets, type TitlePreset } from '../titlePresets';
 import { genreLabel } from '../vocabLabels';
 import { loadMovementLabels, movementTerms } from '../movementLabels';
 import { locale, t } from '../i18n';
+import ProgressMark from '../components/ProgressMark.vue';
+import { libGridTemplate, type LibCol, type LibFieldId } from '../libraryCols';
 import { isComposing } from '../ime';
 import { pickTitleTranslation } from '@shared/lang.js';
 
@@ -31,6 +33,8 @@ const props = defineProps<{
    * 这个是「现在波形上画的是哪一版」。单击子行只改后者，不动顺序。
    */
   activeRecId?: string | null;
+  /** 字段顺序和显隐。播放来源列不在里面，它固定在最左 */
+  columns: LibCol[];
 }>();
 const emit = defineEmits<{
   select: [id: string];
@@ -45,7 +49,18 @@ const emit = defineEmits<{
   'context-track': [payload: { row: any; x: number; y: number }];
   /** 右键录音版本子行：元数据属于文件，所以要带上具体是哪一条 */
   'context-version': [payload: { row: any; rec: any; x: number; y: number }];
+  'set-progress': [payload: { id: string; value: string | null }];
+  'columns-menu': [payload: { x: number; y: number }];
 }>();
+
+const shownCols = computed(() => props.columns.filter((c) => c.on));
+const gridCols = computed(() => libGridTemplate(props.columns));
+function colOn(id: LibFieldId) {
+  return shownCols.value.some((c) => c.id === id);
+}
+function onColumnsMenu(ev: MouseEvent) {
+  emit('columns-menu', { x: ev.clientX, y: ev.clientY });
+}
 
 /**
  * 扁平化成「曲目行 + 版本子行」。
@@ -560,15 +575,15 @@ function onEditKey(ev: KeyboardEvent) {
 </script>
 
 <template>
-  <div class="wrap">
-    <div class="thead">
+  <div class="wrap" :style="{ '--lib-cols': gridCols }">
+    <div class="thead" @contextmenu.prevent="onColumnsMenu">
       <span class="c-play"></span>
-      <span class="c-title">{{ t('table.title') }}</span>
-      <span class="c-meter">{{ t('table.meter') }}</span>
-      <span class="c-bpm num">BPM</span>
-      <span class="c-period">{{ t('table.period') }}</span>
-      <span class="c-genre">{{ t('table.genre') }}</span>
-      <span class="c-key">{{ t('table.key') }}</span>
+      <span
+        v-for="col in shownCols"
+        :key="col.id"
+        class="c-head"
+        :class="['c-' + col.id, col.id === 'bpm' ? 'num' : '']"
+      >{{ col.id === 'bpm' ? 'BPM' : t('table.' + col.id) }}</span>
     </div>
 
     <div class="tbody">
@@ -586,7 +601,9 @@ function onEditKey(ev: KeyboardEvent) {
           <span v-else-if="d.row.neteaseUrl || d.row.recordingVersions?.[0]?.link" class="src cloud">{{ t('table.source.cloud') }}</span>
           <span v-else class="faint">—</span>
         </span>
+        <template v-for="col in shownCols" :key="col.id">
         <span
+          v-if="col.id === 'title'"
           class="c-title"
           :title="editingId === d.row.id ? t('table.rename.hint') : playHint(d.row)"
           @dblclick.stop="editingId === d.row.id ? undefined : emit('play', d.row)"
@@ -635,17 +652,25 @@ function onEditKey(ev: KeyboardEvent) {
             <span v-if="titleTr(d.row)" class="t-tr">（{{ titleTr(d.row) }}）</span>
           </template>
         </span>
-        <span class="c-meter num">{{ d.row.meter ?? '—' }}</span>
-        <span class="c-bpm num">{{ d.row.bpm ?? '—' }}</span>
-        <span class="c-period" :title="d.row.period ?? ''">{{ periodLabel(d.row.period, locale) }}</span>
-        <span class="c-genre" :title="d.row.genre ?? ''">{{ genreLabel(d.row.genre, locale) }}</span>
-        <span class="c-key">
-          <template v-if="d.row.keys.length">
-            {{ keyLabel(d.row.keys[d.row.keys.length - 1]) }}
-            <span v-if="d.row.keys.length > 1" class="faint">+{{ d.row.keys.length - 1 }}</span>
-          </template>
-          <span v-else class="faint">—</span>
-        </span>
+          <span v-else class="c-cell" :class="'c-' + col.id" @contextmenu.prevent="onColumnsMenu">
+            <span v-if="col.id === 'meter'" class="num">{{ d.row.meter ?? '—' }}</span>
+            <span v-else-if="col.id === 'bpm'" class="num">{{ d.row.bpm ?? '—' }}</span>
+            <span v-else-if="col.id === 'period'" :title="d.row.period ?? ''">{{ periodLabel(d.row.period, locale) }}</span>
+            <span v-else-if="col.id === 'genre'" :title="d.row.genre ?? ''">{{ genreLabel(d.row.genre, locale) }}</span>
+            <ProgressMark
+              v-else-if="col.id === 'progress'"
+              :value="d.row.progress"
+              @save="emit('set-progress', { id: d.row.id, value: $event })"
+            />
+            <template v-else>
+              <template v-if="d.row.keys.length">
+                {{ keyLabel(d.row.keys[d.row.keys.length - 1]) }}
+                <span v-if="d.row.keys.length > 1" class="faint">+{{ d.row.keys.length - 1 }}</span>
+              </template>
+              <span v-else class="faint">—</span>
+            </template>
+          </span>
+        </template>
         </div>
 
         <!-- 乐章子行：母作品下的子曲目，缩进 + 树线表示从属；单击选中、双击播放、右键出菜单 -->
@@ -685,6 +710,9 @@ function onEditKey(ev: KeyboardEvent) {
               <span class="mov-meta">
                 <template v-if="d.mov.meter">{{ d.mov.meter }}</template>
                 <template v-if="d.mov.keys.length"> · {{ keyLabel(d.mov.keys[d.mov.keys.length - 1]) }}</template>
+                <template v-if="colOn('progress') && d.mov.progress">
+                  · <ProgressMark :value="d.mov.progress" @save="emit('set-progress', { id: d.mov.id, value: $event })" />
+                </template>
               </span>
             </template>
           </span>
@@ -771,17 +799,23 @@ function onEditKey(ev: KeyboardEvent) {
 
 .thead, .row {
   display: grid;
-  grid-template-columns: 18px minmax(200px, 1fr) 52px 54px 72px 72px minmax(100px, 170px);
+  grid-template-columns: var(--lib-cols, 18px minmax(200px, 1fr) 84px 52px 54px 72px 72px minmax(88px, 160px));
   align-items: center;
   gap: 10px;
   padding: 0 12px 0 14px;
 }
+.c-head, .c-cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-cell { color: var(--text-dim); font-size: calc(11.5px * var(--pf, 1)); }
+.c-meter, .c-bpm { text-align: right; }
+/* 完成度的值与时期、流派同一字号，并和表头左缘对齐 */
+.c-cell.c-progress { color: inherit; font-size: calc(11px * var(--pf, 1)); text-align: left; }
+.c-head.c-progress { text-align: left; }
 
 .thead {
-  height: 26px;
+  height: calc(26px * var(--pf, 1));
   border-bottom: 1px solid var(--line);
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--pf, 1));
   letter-spacing: 0.06em;
   text-transform: uppercase;
   position: sticky; top: 0; background: var(--bg); z-index: 2;
@@ -809,12 +843,17 @@ function onEditKey(ev: KeyboardEvent) {
 
 .c-title { display: flex; align-items: baseline; gap: 7px; overflow: hidden; cursor: pointer; }
 /* pre：标题里的连续空格原样显示（模板里用来对齐时不能被 HTML 折叠） */
-.c-title .t { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.c-title .t {
+  font-size: calc(12.5px * var(--pf, 1));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
 /* 译名：灰、细、不抢曲名的注意力。可以单独被截断（长译名不该把曲名挤没） */
 .c-title .t-tr {
   flex: 0 1 auto; min-width: 0;
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--pf, 1));
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .c-title:hover .t { color: var(--accent); text-decoration: underline dotted; }
@@ -865,26 +904,26 @@ function onEditKey(ev: KeyboardEvent) {
   flex: 1 1 auto;
   min-width: 0;
   width: auto;
-  height: 20px;
+  height: calc(20px * var(--pf, 1));
   padding: 0 4px;
-  font-size: 12px;
+  font-size: calc(12px * var(--pf, 1));
   border: 1px solid var(--accent);
   border-radius: 2px;
   background: var(--surface);
 }
 
 /* 音频来源：♪ = 本地文件，云 = 只有网易云链接，— = 都没有 */
-.c-play { display: flex; align-items: center; justify-content: center; font-size: 10px; }
+.c-play { display: flex; align-items: center; justify-content: center; font-size: calc(10px * var(--pf, 1)); }
 .c-play .src { color: var(--text-faint); }
-.c-play .file { color: var(--accent); font-size: 11.5px; }
+.c-play .file { color: var(--accent); font-size: calc(11.5px * var(--pf, 1)); }
 .c-play .cloud { color: var(--text-dim); }
 .num { text-align: right; }
-.c-key { color: var(--text-dim); font-size: 11.5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.c-period { color: var(--text-dim); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.c-genre { color: var(--text-dim); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.c-key { color: var(--text-dim); font-size: calc(11.5px * var(--pf, 1)); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.c-period { color: var(--text-dim); font-size: calc(11px * var(--pf, 1)); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.c-genre { color: var(--text-dim); font-size: calc(11px * var(--pf, 1)); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 .empty { padding: 28px; text-align: center; }
-.empty p { margin: 4px 0; font-size: 11.5px; }
+.empty p { margin: 4px 0; font-size: calc(11.5px * var(--pf, 1)); }
 
 /* ---- 录音版本子行 ----
    不套表格栅格：子行是树的一层，跟着曲名走，缩进 + 连接线比「对齐到列」更像从属关系。
@@ -898,7 +937,7 @@ function onEditKey(ev: KeyboardEvent) {
   padding-left: 40px;
   padding-right: 12px;
   color: var(--text-dim);
-  font-size: 11px;
+  font-size: calc(11px * var(--pf, 1));
   cursor: default;
 }
 /* 树线：一段竖线 + 一段横线（├），最后一个版本用 └ */
@@ -944,7 +983,7 @@ function onEditKey(ev: KeyboardEvent) {
 }
 .row.rec-row.on .rec-title { color: var(--text); }
 .rec-meta {
-  font-size: 10px;
+  font-size: calc(10px * var(--pf, 1));
   color: var(--text-faint);
   white-space: nowrap;
   overflow: hidden;
@@ -953,7 +992,7 @@ function onEditKey(ev: KeyboardEvent) {
 }
 .rec-src {
   flex: none;
-  font-size: 9px;
+  font-size: calc(9px * var(--pf, 1));
   padding: 0 4px;
   border-radius: 2px;
   border: 1px solid var(--line);
@@ -973,7 +1012,7 @@ function onEditKey(ev: KeyboardEvent) {
   padding-left: calc(40px + var(--mov-extra));
   padding-right: 12px;
   color: var(--text-dim);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--pf, 1));
   cursor: default;
 }
 .row.mov-row::after {
@@ -1009,18 +1048,24 @@ function onEditKey(ev: KeyboardEvent) {
 }
 .mov-row:hover .mov-title { color: var(--accent); }
 .mov-meta {
-  font-size: 10px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0;
+  font-size: calc(10px * var(--pf, 1));
   color: var(--text-faint);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
 }
+.mov-meta .pm { display: inline-block; max-width: 84px; vertical-align: baseline; }
 .mov-row .title-edit { flex: 1 1 auto; }
 
 /* 术语补全：Teleport 到 body 的 fixed 浮层，位置由 placeSuggest() 按输入框矩形现算。
    行本身是 22px 左右，下拉必须溢出到下一行之上；列表最多 8 条，内部滚动。 */
 .mov-sug {
+  /* 浮层挂在 body 上，接不到列表里的 --pf，改读根上的面板字号 */
+  --pf: var(--pf-library, 1);
   position: fixed;
   z-index: 40;
   max-height: 228px;
@@ -1040,7 +1085,7 @@ function onEditKey(ev: KeyboardEvent) {
   padding: 5px 8px;
   border-radius: 3px;
   color: var(--text-dim);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--pf, 1));
   white-space: nowrap;
 }
 .mov-sug li.on { background: var(--sel-bg); color: var(--text); }
@@ -1048,7 +1093,7 @@ function onEditKey(ev: KeyboardEvent) {
 /* 预设名 / 模板原文是模板文本，跟选项里的模板字体一起变；术语候选保持界面字体 */
 .ms-preset,
 .ms-tpl { font-family: var(--tpl-font, var(--font-text)); }
-.ms-display { font-size: 10.5px; color: var(--text-faint); font-style: normal; }
+.ms-display { font-size: calc(10.5px * var(--pf, 1)); color: var(--text-faint); font-style: normal; }
 /* 预设候选把模板原文摊开：变量绿色，和选项里的模板编辑器同一套读法 */
 .ms-tpl {
   flex: 1 1 auto;
@@ -1060,7 +1105,7 @@ function onEditKey(ev: KeyboardEvent) {
 .ms-tpl .v { color: var(--accent); }
 .ms-kind {
   margin-left: auto;
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--pf, 1));
   color: var(--text-faint);
   border: 1px solid var(--line);
   border-radius: 2px;

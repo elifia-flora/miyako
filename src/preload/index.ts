@@ -28,6 +28,8 @@ const api = {
     available: () => invoke('factory:available'),
     patch: (patch: unknown) => invoke('factory:patch', patch),
     open: () => invoke('factory:open'),
+    logs: () => invoke('factory:logs'),
+    openLogDir: () => invoke('factory:open-log-dir'),
   },
   app: {
     /** 界面语言：主进程要用它拼窗口标题、文件对话框、网易云提示 */

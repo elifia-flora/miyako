@@ -1,6 +1,7 @@
 {
   "schemaVersion": 3,
   "uuid": "trk-1v3hqr8",
+  "parentId": null,
   "title": {
     "original": "おとなの掟",
     "lang": "ja",
@@ -17,10 +18,17 @@
     "bpm": null,
     "tempoUnit": "BPM (quarter note as a beat)",
     "tempoChange": false,
-    "description": "Doughnuts Hole（椎名林檎、斉藤和義等组成的限定组合）为日剧《四重奏》写的主题曲。编制是标准弦乐四重奏（两把小提琴、中提琴、大提琴）加人声；调性按升 c 旋律小调体系记谱，以大调视角看约等于 E。资料里标注的动态是「有转调」，所以网格默认按单速对齐，实际速度变化要在 tempo marker 里逐段标。"
+    "description": "Doughnuts Hole（椎名林檎、斉藤和義等组成的限定组合）为日剧《四重奏》写的主题曲。编制是标准弦乐四重奏（两把小提琴、中提琴、大提琴）加人声；调性按升 c 旋律小调体系记谱，以大调视角看约等于 E。资料里标注的动态是「有转调」，所以网格默认按单速对齐，实际速度变化要在 tempo marker 里逐段标。",
+    "formNumber": null,
+    "opusNumber": null,
+    "subType": null,
+    "tempoTerm": null
   },
   "period": "contemporary",
   "genre": null,
+  "progress": "raw",
+  "compositionType": null,
+  "form": null,
   "album": null,
   "credits": {
     "composer": null,
@@ -45,28 +53,7 @@
     "violin-2",
     "violoncello"
   ],
-  "derivedTags": [
-    {
-      "id": "viola",
-      "parent": "strings",
-      "name": "Viola"
-    },
-    {
-      "id": "violin-1",
-      "parent": "strings",
-      "name": "Violins 1"
-    },
-    {
-      "id": "violin-2",
-      "parent": "strings",
-      "name": "Violins 2"
-    },
-    {
-      "id": "violoncello",
-      "parent": "strings",
-      "name": "Violoncello"
-    }
-  ],
+  "derivedTags": [],
   "techniques": [
     {
       "id": "modulation",

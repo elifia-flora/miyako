@@ -44,6 +44,11 @@ export interface TrackRow {
   tagCount: number;
   keys: string[];
   /**
+   * 完成度。内置值是 raw / wip / polish / done，用户自造的标记原样存这串字。
+   * 老档案没有这个键时是 null，不要当成「未整理」。
+   */
+  progress: string | null;
+  /**
    * 有没有可播的本地音频（档案 file_path 指向的文件存在，或 data/audio 里有同名文件）。
    * 列表里要显示「双击会发生什么」，所以这个判断放在 main 做（渲染层碰不到文件系统）。
    */
@@ -79,6 +84,7 @@ export interface MovementRow {
   compositionType: string | null;
   subType: string | null;
   tempoTerm: string | null;
+  progress: string | null;
 }
 
 export interface TagRef {
@@ -389,6 +395,11 @@ export interface TrackPatch {
   bpm?: number | null;
   /** 整条调性链（按顺序写进已有的 key marker，tick 保持不变） */
   keys?: string[];
+  /**
+   * 完成度。`null` 清空。内置 id（raw / wip / polish / done）或用户自造的词。
+   * 这次补丁里只要还有别的字段，并且当前是「未整理」，主进程会改成「进行中」。
+   */
+  progress?: string | null;
 }
 
 export interface TrackQuery {

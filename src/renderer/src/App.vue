@@ -11,6 +11,21 @@ import {
 } from './playbackPrefs';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import LibraryView from './views/LibraryView.vue';
+import LibraryColsDialog from './components/LibraryColsDialog.vue';
+import ProgressMark from './components/ProgressMark.vue';
+import { applyPanelVars, PANEL_IDS, readPanelFont, writePanelFont, type PanelFont, type PanelId } from './panelFont';
+import { readLibCols, writeLibCols, type LibCol } from './libraryCols';
+import {
+  builtinOf,
+  progressColors,
+  progressTags,
+  PROGRESS_BUILTINS,
+  rememberProgressTag,
+  removeProgressTag,
+  resetProgressColor,
+  setProgressColor,
+  tokenHex,
+} from './progressState';
 import GridEditor from './views/GridEditor.vue';
 import TagPicker from './components/TagPicker.vue';
 import TransportBar from './components/TransportBar.vue';
@@ -29,7 +44,7 @@ import { computeStartBars, formatMs, formatMsShort, tickToBarBeatSub, tickToMs }
 import { movementPrefix, nextMovementOrdinal } from '@shared/movement.js';
 import { TEMPLATE_VARIABLES, templateSegments } from '@shared/titleTemplate.js';
 import { applyVariable, suggestVariables } from '@shared/templateSuggest.js';
-import { LOCALES } from '@shared/i18n.js';
+import { LOCALES, guessLocale } from '@shared/i18n.js';
 import { normalizeScrollbar, scrollbarHotPx } from '@shared/scrollbar.js';
 import { applyScrollbarPref } from './slimscroll';
 import { PERIODS, periodLabel } from '@shared/search.js';
@@ -51,7 +66,7 @@ import {
   type TemplateScope,
   type TitlePreset,
 } from './titlePresets';
-import { applyLocaleToDom, locale, setLocale, t, tn } from './i18n';
+import { applyLocaleToDom, langFollow, locale, setLocale, t, tn } from './i18n';
 import { isComposing, isEditableTarget } from './ime';
 import { publishHelpNow, setHoverRegion } from './helpctx';
 import {
@@ -222,11 +237,12 @@ function plMenuSearch() {
  * 那样关一个漏一个的 bug 迟早出现（RULES 第 23 条）。
  */
 function onDocPointerDownMenus(ev: PointerEvent) {
-  if (!plMenu.value && !trackMenu.value && !recMenu.value) return;
+  if (!plMenu.value && !trackMenu.value && !recMenu.value && !colMenu.value) return;
   if ((ev.target as HTMLElement | null)?.closest?.('.ctxmenu')) return;
   plMenu.value = null;
   trackMenu.value = null;
   recMenu.value = null;
+  colMenu.value = null;
 }
 
 function onPlMenuKey(ev: KeyboardEvent) {
@@ -1211,6 +1227,8 @@ const PREF_TREE = [
       { id: 'look-theme', label: 'prefs.appearance' },
       { id: 'look-scroll', label: 'prefs.scrollbar' },
       { id: 'look-zoom', label: 'prefs.zoom' },
+      { id: 'look-panel-font', label: 'prefs.panelFont' },
+      { id: 'look-progress', label: 'prefs.progressColors' },
       { id: 'look-font', label: 'prefs.font' },
       { id: 'look-tpl', label: 'prefs.tplFont' },
       { id: 'look-numeral', label: 'prefs.numeral', when: 'numeral' as const },
@@ -2033,6 +2051,50 @@ const editCaretEnd = ref(false);
 /** 新乐章的默认前缀（只给补全逻辑判断「前缀之后才是要补的段」，不限制用户编辑） */
 const editPrefix = ref<string | null>(null);
 const uiZoom = ref(Number(FACTORY_DEFAULTS.zoom) || 1);
+const panelFont = ref<PanelFont>(readPanelFont());
+applyPanelVars(panelFont.value);
+const libCols = ref<LibCol[]>(readLibCols());
+const showLibCols = ref(false);
+const colMenu = ref<null | { x: number; y: number }>(null);
+const systemLangLabel =
+  LOCALES.find((l) => l.id === guessLocale(typeof navigator === 'undefined' ? [] : navigator.languages))?.label ?? '';
+
+function setPanelFont(id: PanelId, value: number) {
+  const n = Math.min(1.8, Math.max(0.8, Math.round(Number(value) * 100) / 100));
+  panelFont.value = { ...panelFont.value, [id]: n };
+  writePanelFont(panelFont.value);
+  applyPanelVars(panelFont.value);
+}
+
+function onLibCols(next: LibCol[]) {
+  const cols = next.some((c) => c.on) ? next : next.map((c) => (c.id === 'title' ? { ...c, on: true } : c));
+  libCols.value = cols;
+  writeLibCols(cols);
+}
+
+function openLibCols() {
+  colMenu.value = null;
+  trackMenu.value = null;
+  showLibCols.value = true;
+}
+
+function onColumnsMenu(p: { x: number; y: number }) {
+  colMenu.value = {
+    x: Math.max(4, Math.min(p.x, window.innerWidth - 200)),
+    y: Math.max(4, Math.min(p.y, window.innerHeight - 48)),
+  };
+}
+
+async function saveProgress(id: string, value: string | null) {
+  if (value && !builtinOf(value)) rememberProgressTag(value);
+  try {
+    const next = await api.tracks.update(id, { progress: value });
+    if (next && detail.value?.id === id) detail.value = next;
+    await loadRows();
+  } catch (err: any) {
+    message.value = { key: 'msg.saveFailed', vars: { note: String(err?.message ?? err) } };
+  }
+}
 /* 默认无衬线：等宽做整界面在中文与长备注里太挤；等宽仍可在设置里切回。
    老版本把 mono 写进过 localStorage，这里做一次迁移，否则用户看不到默认变了。 */
 const FONT_VER = '2';
@@ -2080,7 +2142,8 @@ function factorySnapshot() {
     /* 播放条那三项用文件里的默认 */
   }
   return {
-    lang: locale.value,
+    lang: langFollow.value ? 'system' : locale.value,
+    libraryCols: libCols.value.map((c) => ({ id: c.id, on: c.on })),
     themeMode: themeMode.value,
     dropGlass: dropGlassScope.value,
     sideInset: {
@@ -2090,6 +2153,8 @@ function factorySnapshot() {
     sideWeight: sideWeight.value,
     scrollbar: { ...scrollbarPref.value },
     zoom: uiZoom.value,
+    panelFont: { ...panelFont.value },
+    progressColor: { ...progressColors.value },
     font: uiFont.value,
     tplFont: tplFont.value,
     numeral: numeralStyle.value,
@@ -2281,6 +2346,12 @@ function onGlobalKey(ev: KeyboardEvent) {
     void closePrefs();
     return;
   }
+  if (ev.key === 'Escape' && (showLibCols.value || colMenu.value)) {
+    ev.preventDefault();
+    showLibCols.value = false;
+    colMenu.value = null;
+    return;
+  }
   if (ev.key === 'Escape' && ctxMenu.value) {
     ev.preventDefault();
     ctxMenu.value = null;
@@ -2431,6 +2502,8 @@ const menus = computed<any[]>(() => {
           action: 'toggle-right-sidebar',
           checked: !rightCollapsed.value,
         },
+        { separator: true },
+        { label: t('menu.view.columns'), action: 'edit-columns' },
         { separator: true },
         { label: t('menu.view.popout'), action: 'popout', disabled: !selectedId.value },
         { separator: true },
@@ -3030,6 +3103,8 @@ async function onMenuAction(name: string) {
       return applyZoom(uiZoom.value - 0.1);
     case 'zoom-reset':
       return applyZoom(1);
+    case 'edit-columns':
+      return openLibCols();
     case 'open-lyrics':
       return void api.win.openLyrics();
     case 'open-overlay':
@@ -3297,6 +3372,7 @@ function shownTitleOf(row: any): string {
  * 状态按 trackId 记在 localStorage，换曲目各记各的，不动数据库。
  */
 const DETAIL_MODULES: { id: string; labelKey: string }[] = [
+  { id: 'progress', labelKey: 'detail.progress' },
   { id: 'subtitle', labelKey: 'detail.subtitle' },
   { id: 'aliases', labelKey: 'detail.alias' },
   { id: 'moods', labelKey: 'dim.mood' },
@@ -3336,21 +3412,22 @@ function writeHidden(next: Record<string, string[]>) {
 
 const hiddenSet = computed(() => new Set(hiddenModules.value[selectedId.value ?? ''] ?? []));
 /** 模块默认可见；只有被明确关掉的才隐藏 */
-const showSection = (id: string) => !hiddenSet.value.has(id);
+/** 完成度默认不进详情。显式写上 `+progress` 才显示，和其它「关掉才隐藏」的模块相反。 */
+const showSection = (id: string) =>
+  id === 'progress' ? hiddenSet.value.has('+progress') : !hiddenSet.value.has(id);
 
 function toggleSection(id: string) {
   const key = selectedId.value ?? '';
   const cur = new Set(hiddenModules.value[key] ?? []);
-  if (cur.has(id)) cur.delete(id);
-  else cur.add(id);
+  const mark = id === 'progress' ? '+progress' : id;
+  if (cur.has(mark)) cur.delete(mark);
+  else cur.add(mark);
   writeHidden({ ...hiddenModules.value, [key]: [...cur] });
 }
 
 function resetSections() {
   const key = selectedId.value ?? '';
-  const next = { ...hiddenModules.value };
-  delete next[key];
-  writeHidden(next);
+  writeHidden({ ...hiddenModules.value, [key]: ['+progress'] });
 }
 
 /** 右键菜单只记坐标；打开时按当时的数据渲染，不缓一份快照 */
@@ -5211,7 +5288,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="shell">
+  <div
+    class="shell"
+    :style="{ gridTemplateRows: `50px 1fr ${40 * panelFont.transport}px ${24 * panelFont.status}px` }"
+  >
     <!-- 菜单栏：上面一条标题行，下面一条菜单行；右侧空出来给系统原生的窗口按钮 -->
     <MenuBar :menus="menus" :lang="locale" @action="onMenuAction" />
 
@@ -5434,6 +5514,7 @@ onBeforeUnmount(() => {
       <main class="main">
         <!-- 搜索框只占中间这一列的宽度（不通栏）：它筛的是这张表，不是整个窗口 -->
         <div class="library-stack" :data-drop-zone="dropGlassScope === 'search' ? 'library' : undefined">
+        <div class="library-zoom">
         <div class="searchrow" data-help-region="library">
           <div class="search-wrap">
             <input
@@ -5469,12 +5550,15 @@ onBeforeUnmount(() => {
           <LibraryView
             data-help-region="library"
             :rows="listRows"
+            :columns="libCols"
             :selected-id="selectedId"
             :loading="loading"
             :editing-id="editRowId"
             :edit-caret-end="editCaretEnd"
             :edit-prefix="editPrefix"
             :active-rec-id="activeRecording?.id ?? null"
+            @set-progress="saveProgress($event.id, $event.value)"
+            @columns-menu="onColumnsMenu"
             @select="select"
             @select-version="selectVersion"
             @play="playRow"
@@ -5494,6 +5578,7 @@ onBeforeUnmount(() => {
           <span class="hint"><span>{{ t('drop.zoneLibraryHint') }}</span><span>{{ t('drop.zoneLibraryHintB') }}</span></span>
         </div>
         </div>
+        </div>
 
         <!--
           下方面板：像 DAW 的 lower zone，但**不覆盖**表格 —— 两者上下分栏，各占各的高度。
@@ -5501,7 +5586,7 @@ onBeforeUnmount(() => {
           用户 2026-11-23 要求改成真正的分栏。上边缘可拖，双击收起。
         -->
         <!-- data-help-region：鼠标停在这块时，帮助窗口换成这一块的提示 -->
-        <div v-show="panelOpen" class="dock" data-help-region="grid" :style="{ height: panelH + 'px' }">
+        <div v-show="panelOpen" class="dock" data-help-region="grid" :style="{ height: panelH + 'px', '--pf-grid': panelFont.grid }">
           <div
             class="splitter"
             :title="t('grid.splitterTitle')"
@@ -5517,6 +5602,7 @@ onBeforeUnmount(() => {
               :view="currentView"
               :title="detailTitleText"
               :unit="gridUnit"
+              :font-scale="panelFont.grid"
               @unit-change="gridUnit = $event"
               @changed="refreshDetail"
             >
@@ -5633,6 +5719,10 @@ onBeforeUnmount(() => {
               ▶
             </button>
           </h2>
+          <div v-if="showSection('progress')" class="d-progress">
+            <span class="k">{{ t('detail.progress') }}</span>
+            <ProgressMark :value="detail.progress ?? null" @save="saveProgress(detail.id, $event)" />
+          </div>
           <p v-if="showSection('subtitle')" class="subtitle" :class="{ empty: !detail.subtitle }">
             <input
               v-if="editField === 'subtitle'"
@@ -6520,6 +6610,18 @@ onBeforeUnmount(() => {
       <button v-else class="ctx-item" @click="plMenuSearch()">{{ t('sidebar.searchVocab') }}</button>
     </div>
 
+    <div
+      v-if="colMenu"
+      class="ctxmenu"
+      :style="{ left: colMenu.x + 'px', top: colMenu.y + 'px' }"
+      @pointerdown.stop
+      @contextmenu.prevent
+    >
+      <button class="ctx-item" @click="openLibCols()">{{ t('menu.view.columns') }}</button>
+    </div>
+
+    <LibraryColsDialog v-if="showLibCols" :cols="libCols" @change="onLibCols" @close="showLibCols = false" />
+
     <!-- 曲目行的右键菜单（右键曲名唤出）。同一套规矩：点别处关、Esc 关、夹进视口。
          「从播放列表移出」只在真的待在某个列表里时出现 —— 在「全部曲目」里给这一项
          等于提供一个「按了没反应」的按钮。 -->
@@ -6541,6 +6643,8 @@ onBeforeUnmount(() => {
       <button v-if="activePlaylist" class="ctx-item" @click="trackMenuRemoveFrom()">
         {{ t('trackCtx.removeFrom', { name: activePlaylist.name }) }}
       </button>
+      <div class="ctx-sep" />
+      <button class="ctx-item" @click="openLibCols()">{{ t('trackCtx.columns') }}</button>
       <div class="ctx-sep" />
       <button class="ctx-item danger" @click="trackMenuDelete()">{{ t('trackCtx.delete') }}</button>
     </div>
@@ -6813,10 +6917,17 @@ onBeforeUnmount(() => {
           <div class="zoom-row">
             <!-- 语言名永远用该语言自己的写法，否则看不懂自己在选什么 -->
             <button
+              class="chip lang-chip"
+              :class="{ on: langFollow }"
+              @click="setLocale('system')"
+            >
+              {{ t('prefs.langSystemNow', { name: systemLangLabel }) }}
+            </button>
+            <button
               v-for="l in LOCALES"
               :key="l.id"
               class="chip lang-chip"
-              :class="{ on: locale === l.id }"
+              :class="{ on: !langFollow && locale === l.id }"
               @click="setLocale(l.id)"
             >
               {{ l.label }}
@@ -7019,6 +7130,54 @@ onBeforeUnmount(() => {
               {{ Math.round(z * 100) }}%
             </button>
           </div>
+        </div>
+
+        <div class="s-sec" data-group="look" data-sec="look-panel-font">
+          <div class="s-h">{{ t('prefs.panelFont') }}</div>
+          <p class="faint tiny">{{ t('prefs.panelFontNote') }}</p>
+          <div v-for="id in PANEL_IDS" :key="id" class="pf-row">
+            <span class="pf-name">{{ t('prefs.pf.' + id) }}</span>
+            <input
+              class="inset-num"
+              type="number"
+              min="80"
+              max="180"
+              step="5"
+              :value="Math.round(panelFont[id] * 100)"
+              @change="setPanelFont(id, Number(($event.target as HTMLInputElement).value) / 100)"
+            />
+            <span class="unit">%</span>
+            <button class="chip" @click="setPanelFont(id, 1)">{{ t('prefs.progressRestore') }}</button>
+          </div>
+        </div>
+
+        <div class="s-sec" data-group="look" data-sec="look-progress">
+          <div class="s-h">{{ t('prefs.progressColors') }}</div>
+          <p class="faint tiny">{{ t('prefs.progressColorsNote') }}</p>
+          <div v-for="b in PROGRESS_BUILTINS" :key="b.id" class="pf-row">
+            <span class="pf-name" :style="{ color: progressColors[b.id] || `var(--${b.token})` }">{{ t(b.key) }}</span>
+            <input
+              class="pf-color"
+              type="color"
+              :value="progressColors[b.id] || tokenHex(b.token)"
+              @input="setProgressColor(b.id, ($event.target as HTMLInputElement).value)"
+            />
+            <button class="chip" @click="resetProgressColor(b.id)">{{ t('prefs.progressRestore') }}</button>
+          </div>
+          <template v-if="progressTags.length">
+            <div class="s-sub">{{ t('prefs.progressCustom') }}</div>
+            <div v-for="tag in progressTags" :key="tag.name" class="pf-row">
+              <span class="pf-name" :style="{ color: tag.color || 'var(--text)' }">{{ tag.name }}</span>
+              <input
+                class="pf-color"
+                type="color"
+                :value="tag.color || tokenHex('text')"
+                @input="setProgressColor(tag.name, ($event.target as HTMLInputElement).value)"
+              />
+              <button class="chip" @click="resetProgressColor(tag.name)">{{ t('prefs.progressRestore') }}</button>
+              <button class="chip" @click="removeProgressTag(tag.name)">{{ t('prefs.progressDelete') }}</button>
+            </div>
+          </template>
         </div>
 
         <div class="s-sec" data-group="look" data-sec="look-font">
@@ -7653,7 +7812,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 34px;
+  height: calc(34px * var(--pf, 1));
   padding: 0 10px;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
@@ -7661,14 +7820,14 @@ onBeforeUnmount(() => {
 .search-wrap { position: relative; flex: 1; min-width: 0; }
 .search {
   width: 100%;
-  height: 24px;
-  font-size: 11.5px;
+  height: calc(24px * var(--pf, 1));
+  font-size: calc(11.5px * var(--pf, 1));
 }
 /* 补全下拉：贴着输入框下沿，宽度跟输入框一致 */
 .sug {
   position: absolute;
   z-index: 40;
-  top: 26px;
+  top: calc(100% + 2px);
   left: 0;
   right: 0;
   margin: 0;
@@ -7688,18 +7847,18 @@ onBeforeUnmount(() => {
   gap: 10px;
   padding: 3px 7px;
   border-radius: 3px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--pf, 1));
   color: var(--text-dim);
   cursor: pointer;
 }
 .sug li.on { background: var(--sel-bg); color: var(--text); }
 .s-main { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.s-hint { flex: none; font-style: normal; font-size: 10px; color: var(--text-faint); }
+.s-hint { flex: none; font-style: normal; font-size: calc(10px * var(--pf, 1)); color: var(--text-faint); }
 .sr-btn {
   flex: none;
-  height: 24px;
+  height: calc(24px * var(--pf, 1));
   padding: 0 10px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--pf, 1));
   color: var(--text-dim);
   border: 1px solid var(--line);
   border-radius: 3px;
@@ -7878,6 +8037,8 @@ body.resizing .vsplit::after { opacity: 0.9; }
 .sidebar {
   position: relative;
   z-index: 2; /* 凸起的投影要压在中间内容之上，才有"叠起来"的感觉 */
+  /* 字号只改文字，不缩放这一栏的盒子，滚动条才留在栏的边上 */
+  --pf: var(--pf-side, 1);
   border-right: 1px solid var(--line-strong);
   padding: 8px 0;
   overflow: auto;
@@ -7887,7 +8048,7 @@ body.resizing .vsplit::after { opacity: 0.9; }
 }
 .side-h {
   padding: 10px var(--side-inset-r) 4px var(--side-inset-l);
-  font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase;
+  font-size: calc(10px * var(--pf, 1)); letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--text-faint);
 }
 /* 标题整行是折叠开关。造型照 Obsidian：chevron 在文字左侧 */
@@ -7972,8 +8133,8 @@ body.resizing .vsplit::after { opacity: 0.9; }
 }
 .side-i {
   display: flex; justify-content: space-between; align-items: center;
-  width: 100%; padding: 0 12px; height: 26px;
-  font-size: 11.5px; color: var(--text-dim); text-align: left;
+  width: 100%; padding: 0 12px; height: calc(26px * var(--pf, 1));
+  font-size: calc(11.5px * var(--pf, 1)); color: var(--text-dim); text-align: left;
 }
 .side-i:hover { background: var(--surface-2); color: var(--text); }
 .side-i.on { color: var(--text); background: var(--sel-bg); }
@@ -8006,13 +8167,13 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 .side-rename { cursor: default; }
 .rename-input {
   width: 100%; height: 20px; padding: 0 6px;
-  font-size: 11.5px; color: var(--text); background: var(--surface);
+  font-size: calc(11.5px * var(--pf, 1)); color: var(--text); background: var(--surface);
   border: 1px solid var(--accent); border-radius: 3px;
 }
 .side-row {
   display: flex; justify-content: space-between;
-  width: 100%; padding: 0 12px; height: 22px; align-items: center;
-  font-size: 11px; color: var(--text-dim); text-align: left;
+  width: 100%; padding: 0 12px; height: calc(22px * var(--pf, 1)); align-items: center;
+  font-size: calc(11px * var(--pf, 1)); color: var(--text-dim); text-align: left;
   border-radius: 0;
 }
 /* 它是一个入口（打开词表编辑器），所以要有可点的反馈；右端数字留到最后 */
@@ -8022,7 +8183,7 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 /* 侧栏内联搜索（右键标题 →「搜索…」才出现）：占一行，只过滤标题关键词 */
 .side-search {
   display: flex; align-items: center; gap: 4px;
-  height: 24px;
+  height: calc(24px * var(--pf, 1));
   margin-left: calc(-1 * var(--side-extend));
   padding-left: var(--side-extend);
   padding-right: var(--side-inset-r);
@@ -8030,7 +8191,7 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 }
 .side-search-input {
   flex: 1; min-width: 0; height: 20px; padding: 0 6px;
-  font: inherit; font-size: 11px; color: var(--text);
+  font: inherit; font-size: calc(11px * var(--pf, 1)); color: var(--text);
   background: var(--surface); border: 1px solid var(--line-strong);
   border-radius: 3px; outline: none;
 }
@@ -8038,11 +8199,11 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 .side-search-x {
   flex: none; width: 18px; height: 18px;
   border: 0; border-radius: 3px; background: transparent;
-  color: var(--text-faint); font-size: 13px; line-height: 1;
+  color: var(--text-faint); font-size: calc(13px * var(--pf, 1)); line-height: 1;
   cursor: pointer;
 }
 .side-search-x:hover { background: var(--surface-2); color: var(--text); }
-.side-empty { padding: 2px 12px 4px; font-size: 10.5px; color: var(--text-faint); }
+.side-empty { padding: 2px 12px 4px; font-size: calc(10.5px * var(--pf, 1)); color: var(--text-faint); }
 
 /*
  * 侧栏行里的文字：**一行到底，长了就收成三个点**（用户 2026-11-08）。
@@ -8095,6 +8256,17 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
   flex-direction: column;
   position: relative;
 }
+.library-zoom {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  --pf: var(--pf-library, 1);
+  --row-h: calc(28px * var(--pf));
+  /* 没单独写字号的文字（曲名）跟着这一层走，不再停在 body 的 12.5px */
+  font-size: calc(12.5px * var(--pf));
+}
 .table-pane { flex: 1; min-height: 0; overflow: hidden; position: relative; }
 
 /*
@@ -8135,7 +8307,7 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 
 .bottom-panel { flex: 1; min-height: 0; overflow: hidden; }
 
-.panel-btn { width: auto; padding: 0 8px; font-size: 11px; }
+.panel-btn { width: auto; padding: 0 8px; font-size: calc(11px * var(--pf, 1)); }
 .panel-btn.on { color: var(--text); border-color: var(--accent); background: var(--sel-bg); }
 
 /* 详情：滚动在内层，毛玻璃在外层，才能盖住滚动条。 */
@@ -8151,26 +8323,44 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 .detail {
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  --pf: var(--pf-detail, 1);
   overflow: auto;
   background: var(--surface);
   padding-bottom: 20px;
   position: relative;
 }
 .d-head { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
+.d-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: calc(12.5px * var(--pf, 1));
+}
+.d-progress .k { color: var(--text-dim); flex: none; }
+.pf-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.pf-name { width: 88px; flex: none; }
+.pf-color { width: 28px; height: 18px; padding: 0; border: 1px solid var(--line); background: var(--surface); }
 .d-head h2 {
-  margin: 0 0 3px; font-size: 15px; font-weight: 500; letter-spacing: 0.02em;
+  margin: 0 0 3px; font-size: calc(15px * var(--pf, 1)); font-weight: 500; letter-spacing: 0.02em;
   display: flex; align-items: center; gap: 8px;
   /* 预设补全的下拉贴着标题长出来；不给 h2 定位，它就会跑到整个 detail 的某个祖先上 */
   position: relative;
 }
-.d-head p { margin: 0; font-size: 11px; }
+.d-head p { margin: 0; font-size: calc(11px * var(--pf, 1)); }
 .d-head .subtitle {
-  margin: 0 0 4px; font-size: 11px; color: var(--text-dim); line-height: 1.45;
+  margin: 0 0 4px; font-size: calc(11px * var(--pf, 1)); color: var(--text-dim); line-height: 1.45;
 }
 /* 标题下这几行都是「键：值」。键用同一档暗色（--text-faint），别名以前单独写成 --text-dim，深色里会比专辑序号亮一截。 */
 .d-head .d-kv {
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: calc(11px * var(--pf, 1));
   margin: 0 0 2px;
   display: flex;
   align-items: baseline;
@@ -8179,7 +8369,7 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 .d-head .d-kv > .k { color: var(--text-faint); flex: none; }
 .d-head .d-kv-v { position: relative; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .d-head .alias-line { margin-top: 2px; }
-.d-album-no .edit-input { width: 58px; height: 18px; padding: 0 4px; font-size: 11px; }
+.d-album-no .edit-input { width: 58px; height: 18px; padding: 0 4px; font-size: calc(11px * var(--pf, 1)); }
 
 /* 封面：缩略图 + 占位 */
 /* ---- 音源与录音版本 ----
@@ -8194,7 +8384,7 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
   align-items: center;
   column-gap: 7px;
 }
-.d-h-count { font-size: 9.5px; color: var(--text-faint); font-weight: 400; }
+.d-h-count { font-size: calc(9.5px * var(--pf, 1)); color: var(--text-faint); font-weight: 400; }
 /* 「管理录音版本」右对齐：它管的是整张清单一类动作，不该跟区块标题挤在一起 */
 .d-manage {
   justify-self: end;
@@ -8239,7 +8429,7 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 }
 .rec-dot.on { background: var(--accent); border-color: var(--accent); }
 .rec-name {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--pf, 1));
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -8248,7 +8438,7 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 }
 /* 摘要会很长（几演奏者 + 年份 + 时长），窄面板里必须能自己截断 */
 .rec-meta {
-  font-size: 10px;
+  font-size: calc(10px * var(--pf, 1));
   color: var(--text-faint);
   white-space: nowrap;
   overflow: hidden;
@@ -8256,7 +8446,7 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
   min-width: 0;
 }
 .rec-src {
-  font-size: 9px;
+  font-size: calc(9px * var(--pf, 1));
   padding: 0 4px;
   border-radius: 2px;
   border: 1px solid var(--line);
@@ -8275,7 +8465,7 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
   border-radius: 3px;
   background: transparent;
   color: var(--accent);
-  font-size: 11px;
+  font-size: calc(11px * var(--pf, 1));
   cursor: pointer;
   padding: 1px 5px;
   max-width: 74%;
@@ -8300,7 +8490,7 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
   border-radius: 3px;
   background: transparent;
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--pf, 1));
   cursor: pointer;
   padding: 2px 7px;
 }
@@ -8308,7 +8498,7 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 
 /* 确认框 */
 .confirm { min-width: 320px; max-width: 420px; }
-.confirm-body { margin: 6px 0 14px; font-size: 12px; line-height: 1.7; color: var(--text-dim); }
+.confirm-body { margin: 6px 0 14px; font-size: calc(12px * var(--pf, 1)); line-height: 1.7; color: var(--text-dim); }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 6px; }
 /* 焦点给容器（tabindex=-1）时不要画一圈虚线框，弹窗本身已经足够显眼 */
 .modal.confirm:focus { outline: none; }
@@ -8333,16 +8523,16 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 .chip.danger.solid:hover { background: var(--danger-hi); border-color: var(--danger-hi); }
 
 /* 歌词状态行 */
-.d-lyrics { display: flex; align-items: center; gap: 6px; margin-top: 9px; flex-wrap: wrap; font-size: 11px; }
+.d-lyrics { display: flex; align-items: center; gap: 6px; margin-top: 9px; flex-wrap: wrap; font-size: calc(11px * var(--pf, 1)); }
 .d-lyrics .k { color: var(--text-dim); }
-.inst-tag { padding: 1px 7px; border-radius: 8px; background: var(--surface-2); color: var(--text-faint); font-size: 10.5px; }
-.lyric-how { color: var(--accent); font-size: 10.5px; }
+.inst-tag { padding: 1px 7px; border-radius: 8px; background: var(--surface-2); color: var(--text-faint); font-size: calc(10.5px * var(--pf, 1)); }
+.lyric-how { color: var(--accent); font-size: calc(10.5px * var(--pf, 1)); }
 
 .play-btn {
   margin-left: auto; flex: none;
   width: 22px; height: 22px; border-radius: 50%;
   border: 1px solid var(--line-strong); color: var(--text-dim);
-  font-size: 9px; line-height: 1;
+  font-size: calc(9px * var(--pf, 1)); line-height: 1;
 }
 .play-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
 .play-btn:disabled { opacity: 0.35; cursor: not-allowed; }
@@ -8361,27 +8551,27 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 .field-sug li {
   display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
   padding: 3px 6px; border-radius: 3px; cursor: pointer;
-  font-size: 11.5px; color: var(--text); line-height: 1.5;
+  font-size: calc(11.5px * var(--pf, 1)); color: var(--text); line-height: 1.5;
 }
 .field-sug li.on { background: var(--sel-bg); }
-.field-sug em { color: var(--text-faint); font-style: normal; font-size: 10px; }
+.field-sug em { color: var(--text-faint); font-style: normal; font-size: calc(10px * var(--pf, 1)); }
 /* 标题预设：名字长得像标识符、模板原文也是模板文本，都跟着 `--tpl-font` 走
    （默认仍是等宽，所以外观不变；改字体时和选项里那两块一起变） */
 .title-sug { min-width: 320px; max-width: min(520px, 88vw); }
 .title-sug li { display: block; }
-.title-sug .sug-name { font-family: var(--tpl-font, var(--font-text)); color: var(--accent); font-size: 11.5px; }
+.title-sug .sug-name { font-family: var(--tpl-font, var(--font-text)); color: var(--accent); font-size: calc(11.5px * var(--pf, 1)); }
 .title-sug .sug-template {
   display: block;
   margin-top: 1px;
   color: var(--text-dim);
   font-family: var(--tpl-font, var(--font-text));
-  font-size: 10px;
+  font-size: calc(10px * var(--pf, 1));
   line-height: 1.45;
   white-space: normal;
   overflow-wrap: anywhere;
 }
 .mood {
-  font-size: 10px; color: var(--text-dim);
+  font-size: calc(10px * var(--pf, 1)); color: var(--text-dim);
   border: 1px solid var(--line); border-radius: 9px;
   padding: 0 6px; line-height: 15px;
 }
@@ -8392,11 +8582,11 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 
 .d-sec { padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .d-h {
-  font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase;
+  font-size: calc(10px * var(--pf, 1)); letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--text-faint); margin-bottom: 7px;
 }
 /* 「乐器组合（Instrumentation）」是中英混排，不能被 uppercase 把英文拉成全大写 */
-.d-h.plain { text-transform: none; letter-spacing: 0.03em; font-size: 10.5px; }
+.d-h.plain { text-transform: none; letter-spacing: 0.03em; font-size: calc(10.5px * var(--pf, 1)); }
 /*
  * 详情里的「标签：值」一律左对齐。
  * 原来是 label 左、值右对齐（space-between）：值一长就把 label 挤去换行，
@@ -8405,7 +8595,7 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
  */
 .d-row {
   display: flex; align-items: baseline; gap: 4px;
-  font-size: 11.5px; color: var(--text-dim); padding: 2px 0;
+  font-size: calc(11.5px * var(--pf, 1)); color: var(--text-dim); padding: 2px 0;
 }
 .d-row > .k { flex: none; white-space: nowrap; }
 .d-row > .v {
@@ -8435,22 +8625,22 @@ html[lang='en'] .k::after { content: ': '; }
 .editable.empty { color: var(--text-faint); }
 /* 拍号 / 速度的「未标注」：不斜体，字号与下方调性那一行一致（11px）；
    它只是没填，不是另一种值，不该看起来像另一类字段。 */
-.editable.untagged { color: var(--text-faint); font-style: normal; font-size: 11px; }
+.editable.untagged { color: var(--text-faint); font-style: normal; font-size: calc(11px * var(--pf, 1)); }
 /* pre：保留标题里手打的连续空格（nowrap 会把多空格折成一个）。
    仍然不换行、超出省略，和原来的单行行为一致。 */
 .d-head h2 .title-text { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .edit-input {
   width: 100%; min-width: 0;
-  font: inherit; font-size: 11.5px; line-height: 1.45;
+  font: inherit; font-size: calc(11.5px * var(--pf, 1)); line-height: 1.45;
   color: var(--text); background: var(--surface-2);
   border: 1px solid var(--accent); border-radius: 2px;
   padding: 1px 4px; outline: none;
 }
-.edit-input.title { font-size: 15px; font-weight: 500; letter-spacing: 0.02em; }
+.edit-input.title { font-size: calc(15px * var(--pf, 1)); font-weight: 500; letter-spacing: 0.02em; }
 .d-head h2 .edit-input.title { flex: 1 1 auto; width: auto; }
 /* 拍号类型（派生值）：跟在「130 BPM」后面，小一号、淡一点。
    有歧义的拍号（分子 4）颜色稍亮，提示这里有个 ⓘ 可看。 */
-.mt-type { font-size: 10px; color: var(--text-faint); letter-spacing: 0.02em; }
+.mt-type { font-size: calc(10px * var(--pf, 1)); color: var(--text-faint); letter-spacing: 0.02em; }
 .mt-type.amb { color: var(--text-dim); }
 /* 圆圈 i：**紧挨在「复拍子」右边**，13px ≈ 这一行的字号高度，
    和文字**同一水平线**（不是上标，也不许往下掉）。
@@ -8503,7 +8693,7 @@ html[lang='en'] .k::after { content: ': '; }
   width: 268px;
   padding: 9px 11px;
   font-family: var(--font-ui);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--pf, 1));
   font-weight: 400;
   line-height: 1.65;
   color: var(--text);
@@ -8523,21 +8713,21 @@ html[lang='en'] .k::after { content: ': '; }
 .edit-input.bpm { width: 54px; }
 .keys > .edit-input { flex: 1 1 auto; width: auto; }
 .moods > .edit-input { flex: 1 1 auto; width: auto; }
-.moods.empty .editable { font-size: 10.5px; }
+.moods.empty .editable { font-size: calc(10.5px * var(--pf, 1)); }
 /* 调性是一串「c dorian → c natural minor → …」。每个调名是整体、不拆字，
    放不下时整组换到下一行 —— 断在 "f" 和 "natural minor" 之间是最难看的那种 */
-.d-row > .keys { display: flex; flex-wrap: wrap; gap: 0 5px; line-height: 1.6; font-size: 11px; }
+.d-row > .keys { display: flex; flex-wrap: wrap; gap: 0 5px; line-height: 1.6; font-size: calc(11px * var(--pf, 1)); }
 .keys .key-item { white-space: nowrap; }
 .keys .arrow { color: var(--text-faint); margin-right: 5px; }
 /* 制作名单里人名很长，允许换行，不要挤成一条 */
-.d-row > .credit { font-size: 11px; line-height: 1.5; }
+.d-row > .credit { font-size: calc(11px * var(--pf, 1)); line-height: 1.5; }
 .inline { display: inline-flex; align-items: center; gap: 6px; }
 
 .tag-group { margin-bottom: 8px; }
-.tag-dim { font-size: 10px; color: var(--text-faint); margin-bottom: 4px; }
+.tag-dim { font-size: calc(10px * var(--pf, 1)); color: var(--text-faint); margin-bottom: 4px; }
 .tag-list { display: flex; flex-wrap: wrap; gap: 4px; }
 .tag .x {
-  color: var(--text-faint); font-size: 11px; line-height: 1;
+  color: var(--text-faint); font-size: calc(11px * var(--pf, 1)); line-height: 1;
   padding: 0 0 0 2px;
 }
 .tag:hover .x { color: var(--accent); }
@@ -8546,7 +8736,7 @@ html[lang='en'] .k::after { content: ': '; }
 /* 乐器组合里的子块：摘要下面挂「乐器」「演奏技法」，靠一道竖线分层 */
 .d-sub { margin-top: 10px; }
 .d-sub-h {
-  font-size: 10px; color: var(--text-faint); margin-bottom: 5px;
+  font-size: calc(10px * var(--pf, 1)); color: var(--text-faint); margin-bottom: 5px;
   padding-left: 6px; border-left: 2px solid var(--line);
 }
 
@@ -8561,13 +8751,13 @@ html[lang='en'] .k::after { content: ': '; }
   border-radius: 4px; box-shadow: var(--shadow);
 }
 .ctx-h {
-  font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase;
+  font-size: calc(10px * var(--pf, 1)); letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--text-faint); padding: 4px 6px 6px;
 }
 .ctx-item {
   display: flex; align-items: center; gap: 6px;
   width: 100%; height: 22px; padding: 0 6px;
-  font-size: 11.5px; color: var(--text); text-align: left;
+  font-size: calc(11.5px * var(--pf, 1)); color: var(--text); text-align: left;
   border-radius: 3px;
 }
 .ctx-item:hover { background: var(--sel-bg); }
@@ -8576,7 +8766,7 @@ html[lang='en'] .k::after { content: ': '; }
 /* 破坏性动作：红字，别和上面的普通项长得一样 */
 .ctx-item.danger { color: var(--warn); }
 .ctx-item.danger:hover { background: var(--surface-2); }
-.ctx-tick { width: 10px; flex: none; color: var(--accent); font-size: 10px; }
+.ctx-tick { width: 10px; flex: none; color: var(--accent); font-size: calc(10px * var(--pf, 1)); }
 .ctx-sep { height: 1px; margin: 4px 2px; background: var(--line); }
 
 /* 曲目行菜单：比模块菜单宽一点，因为「从「某某列表」移出」会把列表名带进来 */
@@ -8595,7 +8785,7 @@ html[lang='en'] .k::after { content: ': '; }
 .pl-pick-row {
   display: flex; align-items: center; gap: 8px;
   width: 100%; height: 28px; padding: 0 8px;
-  font-size: 11.5px; color: var(--text); text-align: left;
+  font-size: calc(11.5px * var(--pf, 1)); color: var(--text); text-align: left;
   background: none; border: 0; border-radius: 0;
   font-family: inherit; cursor: pointer;
 }
@@ -8605,12 +8795,12 @@ html[lang='en'] .k::after { content: ': '; }
 .pl-pick-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pl-pick-n { flex: none; color: var(--text-faint); }
 /* 右侧那个词是「点下去会发生什么」：能加 = accent，已在其中 = 灰且不可点 */
-.pl-pick-state { flex: none; width: 4.5em; text-align: right; font-size: 10.5px; color: var(--accent); }
+.pl-pick-state { flex: none; width: 4.5em; text-align: right; font-size: calc(10.5px * var(--pf, 1)); color: var(--accent); }
 .pl-pick-row.in { color: var(--text-faint); cursor: default; }
 .pl-pick-row.in .pl-pick-state { color: var(--text-faint); }
 .pl-pick-row.in:hover { background: none; }
 
-.sections { width: 100%; border-collapse: collapse; font-size: 10.5px; table-layout: fixed; }
+.sections { width: 100%; border-collapse: collapse; font-size: calc(10.5px * var(--pf, 1)); table-layout: fixed; }
 .sections th {
   text-align: left; font-weight: 400; color: var(--text-faint);
   padding: 3px 4px; border-bottom: 1px solid var(--line);
@@ -8628,13 +8818,14 @@ html[lang='en'] .k::after { content: ': '; }
 .sections .sec-row:hover td { background: color-mix(in srgb, var(--sel-bg) 60%, transparent); }
 /* 小节.拍.十六分.tick 的固定格子样式在 BarBeatText.vue（播放条与详情共用），
    这里不再留一份，免得两处宽度漂移。 */
-.tiny { font-size: 10.5px; line-height: 1.5; margin: 6px 0 0; }
+.tiny { font-size: calc(10.5px * var(--pf, 1)); line-height: 1.5; margin: 6px 0 0; }
 
 /* 状态栏 */
 .status {
+  --pf: var(--pf-status, 1);
   display: flex; align-items: center; gap: 8px;
   padding: 0 14px; border-top: 1px solid var(--line);
-  background: var(--surface-2); color: var(--text-dim); font-size: 10.5px;
+  background: var(--surface-2); color: var(--text-dim); font-size: calc(10.5px * var(--pf, 1));
 }
 .status .grow { flex: 1; }
 .sep { color: var(--text-faint); }
@@ -8657,7 +8848,7 @@ html[lang='en'] .k::after { content: ': '; }
   background: var(--surface); border: 1px solid var(--line-strong);
   border-radius: 5px; box-shadow: var(--shadow); padding: 14px 16px;
 }
-.modal h3 { margin: 0 0 6px; font-size: 13px; font-weight: 500; }
+.modal h3 { margin: 0 0 6px; font-size: calc(13px * var(--pf, 1)); font-weight: 500; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
 
 /* 设置面板：左边一棵和主侧栏同一套缩进的树 + 右边滚动区。
@@ -8678,12 +8869,12 @@ html[lang='en'] .k::after { content: ': '; }
 .tpl-preset-head { display: flex; align-items: center; gap: 6px; }
 .tpl-preset-name {
   font-family: var(--tpl-font, var(--font-text));
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--pf, 1));
   font-weight: 500;
   color: var(--accent);
 }
 .tpl-official {
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--pf, 1));
   color: var(--text-faint);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -8693,7 +8884,7 @@ html[lang='en'] .k::after { content: ': '; }
 .tpl-line {
   margin-top: 3px;
   font-family: var(--tpl-font, var(--font-text));
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--pf, 1));
   line-height: 1.5;
   color: var(--text-dim);
   overflow-wrap: anywhere;
@@ -8706,14 +8897,14 @@ html[lang='en'] .k::after { content: ': '; }
   min-width: 0;
   height: 24px;
   font-family: var(--tpl-font, var(--font-text));
-  font-size: 11px;
+  font-size: calc(11px * var(--pf, 1));
 }
-.tpl-scope { height: 24px; padding: 0 6px; font-size: 11px; }
+.tpl-scope { height: 24px; padding: 0 6px; font-size: calc(11px * var(--pf, 1)); }
 .tpl-save {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
 }
-.tpl-msg { margin: 5px 0 0; font-size: 10.5px; color: var(--accent); }
+.tpl-msg { margin: 5px 0 0; font-size: calc(10.5px * var(--pf, 1)); color: var(--accent); }
 .tpl-msg.bad { color: var(--warn); }
 .tpl-vars { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 7px; }
 .tpl-var {
@@ -8724,7 +8915,7 @@ html[lang='en'] .k::after { content: ': '; }
   padding: 0 6px;
   border: 1px solid var(--line);
   border-radius: 9px;
-  font-size: 10px;
+  font-size: calc(10px * var(--pf, 1));
   color: var(--text-faint);
 }
 .tpl-var b { font-family: var(--tpl-font, var(--font-text)); font-weight: 500; color: var(--accent); }
@@ -8783,12 +8974,12 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
 .factory-sec { margin-top: 28px; }
 .s-h {
   display: flex; align-items: center; gap: 6px;
-  font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase;
+  font-size: calc(10px * var(--pf, 1)); letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--text-faint); margin-bottom: 6px;
 }
 .zoom-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
 .chip.on { background: var(--sel-bg); border-color: var(--accent); color: var(--text); }
-.mono-demo { font-size: 10.5px; line-height: 1.7; }
+.mono-demo { font-size: calc(10.5px * var(--pf, 1)); line-height: 1.7; }
 
 /*
  * 侧栏留白那两行（浅色 / 深色各一份）。
@@ -8797,19 +8988,19 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
  */
 .inset-block { margin-top: 10px; }
 .s-sub {
-  font-size: 10px; letter-spacing: 0.06em;
+  font-size: calc(10px * var(--pf, 1)); letter-spacing: 0.06em;
   color: var(--text-dim); margin-bottom: 2px;
 }
 .inset-row {
   display: flex; align-items: center; gap: 6px;
-  margin-top: 6px; font-size: 11.5px; color: var(--text-dim);
+  margin-top: 6px; font-size: calc(11.5px * var(--pf, 1)); color: var(--text-dim);
 }
 /* 这些一律 nowrap + flex:none：行是 flex，不锁住的话「专属左边距：」会被压成两行 */
 .inset-mode { color: var(--text); min-width: 132px; flex: none; white-space: nowrap; }
 .inset-k { color: var(--text-faint); flex: none; white-space: nowrap; }
 .inset-num {
   width: 46px; padding: 2px 4px;
-  font: inherit; font-size: 11.5px; font-variant-numeric: tabular-nums;
+  font: inherit; font-size: calc(11.5px * var(--pf, 1)); font-variant-numeric: tabular-nums;
   text-align: right;
   color: var(--text); background: var(--surface-2);
   border: 1px solid var(--line); border-radius: 4px;
@@ -8819,7 +9010,7 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
 .inset-row .unit { color: var(--text-faint); margin-right: 10px; flex: none; white-space: nowrap; }
 
 /* 选项面板：行内开关与滑块 */
-.pref-row { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text); margin-top: 6px; cursor: pointer; }
+.pref-row { display: flex; align-items: center; gap: 6px; font-size: calc(11.5px * var(--pf, 1)); color: var(--text); margin-top: 6px; cursor: pointer; }
 /* 收款码：左右并排，图本身白底（二维码要留白才扫得出来） */
 .support-modal { width: 700px; max-width: calc(100vw - 80px); }
 .support-qrs {
@@ -8835,7 +9026,7 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
   border-radius: 4px;
   background: #fff;
 }
-.support-qr figcaption { margin-top: 6px; font-size: 11px; color: var(--text-dim); }
+.support-qr figcaption { margin-top: 6px; font-size: calc(11px * var(--pf, 1)); color: var(--text-dim); }
 
 /* 工作区的命名输入 + 两个按钮 */
 .ws-name-input {
@@ -8843,7 +9034,7 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
   height: 26px;
   margin-top: 4px;
   padding: 0 8px;
-  font-size: 12px;
+  font-size: calc(12px * var(--pf, 1));
   color: var(--text);
   background: var(--surface-2);
   border: 1px solid var(--line-strong);
@@ -8865,7 +9056,7 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
   width: 62px;
   height: 20px;
   padding: 0 5px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--pf, 1));
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--text);
@@ -8877,7 +9068,7 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
   border-color: var(--accent);
   outline: none;
 }
-.pref-row-group { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 11px; color: var(--text-dim); }
+.pref-row-group { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: calc(11px * var(--pf, 1)); color: var(--text-dim); }
 .pref-row-group label { flex: none; min-width: 80px; }
 .pref-row-group input[type="range"] { flex: 1; accent-color: var(--accent); }
 
@@ -8970,7 +9161,7 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
   text-align: center;
 }
-.drop-card span { color: var(--text-dim); font-size: 12px; }
+.drop-card span { color: var(--text-dim); font-size: calc(12px * var(--pf, 1)); }
 /* 整块盖住可拖区域。没被指针碰到的更接近背景色。
    碰到的一边：深色取「浅青绿」和「沉绿」的中间，浅色取「较实的薄荷」和 #e8f6ef 的中间。
    只要指针在其中一边上，两边都写出松开后会怎样。 */
@@ -8997,12 +9188,12 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
 :root[data-theme="dark"] .drop-glass.hot {
   background: color-mix(in srgb, color-mix(in srgb, var(--accent-2) 31%, var(--sel-fill)) 56%, transparent);
 }
-.drop-glass strong { font-size: 15px; font-weight: 500; color: var(--text); max-width: 100%; }
+.drop-glass strong { font-size: calc(15px * var(--pf, 1)); font-weight: 500; color: var(--text); max-width: 100%; }
 /* 短句放得下就成一行。中日按短语换，不在词中间断开；英语大约 68 字符内再换。 */
 .drop-glass .hint,
 .drop-glass > span {
   max-width: min(68ch, 100%);
-  font-size: 12px;
+  font-size: calc(12px * var(--pf, 1));
   line-height: 1.5;
   color: var(--text-dim);
   text-wrap: pretty;
@@ -9074,8 +9265,8 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
   white-space: normal;
   line-height: 1.45;
 }
-.drop-choice b { font-size: 12.5px; font-weight: 500; }
-.drop-choice span { color: var(--text-dim); font-size: 11px; font-weight: 400; }
+.drop-choice b { font-size: calc(12.5px * var(--pf, 1)); font-weight: 500; }
+.drop-choice span { color: var(--text-dim); font-size: calc(11px * var(--pf, 1)); font-weight: 400; }
 .drop-choice:hover { border-color: var(--line-strong); }
 .drop-choice.on {
   border-color: var(--accent);
@@ -9085,10 +9276,10 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
 .drop-choice:disabled { opacity: 0.45; cursor: default; }
 .drop-files { display: flex; flex-direction: column; gap: 10px; }
 .drop-files > p { margin: 0 0 -2px; }
-.drop-file { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: 12px; }
+.drop-file { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: calc(12px * var(--pf, 1)); }
 .drop-file b + span { margin-top: -2px; }
 .drop-thumb { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; }
-.drop-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.drop-field { display: flex; flex-direction: column; gap: 4px; font-size: calc(12px * var(--pf, 1)); }
 .drop-field select,
 .drop-field input:not([type="radio"]) { width: 100%; height: 28px; }
 .drop-policy {
@@ -9107,7 +9298,7 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
   margin: 0;
   cursor: pointer;
   color: var(--text);
-  font-size: 12px;
+  font-size: calc(12px * var(--pf, 1));
   line-height: 1.3;
 }
 .drop-radio input[type="radio"] {
