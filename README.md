@@ -21,6 +21,19 @@
 还有一个功能是和声进行的记录与查看。它会根据拍号绘制网格，省下了去 Excel 或 WPS 表格中手动绘制网格的重复劳动。支持各种和弦标记的自动补全，尽可能为您提供较好的编辑体验。
 
 AI 技术的进步为比较了解音乐却不太了解编程的人，创造原本因为需求较为小众，大厂不愿意做的，可能是未来面向人类的音乐欣赏新范式、新基础设施尝试抛砖引玉的雏形的最小可用实现，成为了可能。
+
+<p align="center">
+  <img src="docs/images/miyako-character.jpg" width="320" alt="Miyako（みやこ）—— 项目形象">
+</p>
+
+<p align="center">
+  <a href="docs/images/miyako-screenshot.png"><img src="docs/images/miyako-screenshot.png" width="900" alt="主界面：左侧曲库表格、右侧详情栏、底部和声网格面板"></a>
+</p>
+
+<p align="center">
+  <sub>曲库表格 / 详情栏 / 底部和声网格面板 —— 点图看原尺寸</sub>
+</p>
+
 ## 必看注意事项
 
 目前监视文件目录属于实验功能，性能、可靠性不能保证，如果您的机器系统盘不是固态硬盘，现阶段不建议使用。

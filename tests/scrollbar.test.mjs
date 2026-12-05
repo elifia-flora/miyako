@@ -12,6 +12,14 @@ import {
   thumbMetrics,
   thumbOffset,
 } from '../src/shared/scrollbar.js';
+import { FACTORY_DEFAULTS } from '../src/shared/factory-defaults.js';
+
+/**
+ * 出厂默认值不写死在这里：它在 `src/shared/factory-defaults.js`，选项页末尾的按钮
+ * 会把它改掉。测试硬编码 200/300 的那一版，在默认值改成 180 之后就一直红着，
+ * 但测试本身没做错事 —— 错的是「把可改的值抄了一份进测试」。
+ */
+const SB = FACTORY_DEFAULTS.scrollbar;
 
 test('内容比视口短：不画条（1px 容差内也算短）', () => {
   assert.equal(thumbMetrics({ trackLen: 400, viewLen: 400, contentLen: 400 }), null);
@@ -71,28 +79,23 @@ test('偏移与拖动互为逆运算（同一位置来回换算不漂移）', ()
 });
 
 test('滚动条配置：缺省跟首次安装，坏 mode 回落到这份默认', () => {
-  assert.deepEqual(normalizeScrollbar(undefined), {
-    mode: 'hidden', near: true, scroll: true, scale: 5, thin: 5, grow: true, leaveMs: 200, scrollMs: 300,
-  });
-  assert.deepEqual(normalizeScrollbar({ mode: 'nope', near: false }), {
+  const dft = {
     mode: 'hidden',
-    near: false,
+    near: true,
     scroll: true,
-    scale: 5,
-    thin: 5,
+    scale: SB.scale,
+    thin: SB.thin,
     grow: true,
-    leaveMs: 200,
-    scrollMs: 300,
-  });
+    leaveMs: SB.leaveMs,
+    scrollMs: SB.scrollMs,
+  };
+  assert.deepEqual(normalizeScrollbar(undefined), dft);
+  assert.deepEqual(normalizeScrollbar({ mode: 'nope', near: false }), { ...dft, near: false });
   assert.deepEqual(normalizeScrollbar({ mode: 'always', near: false, scroll: false }), {
+    ...dft,
     mode: 'always',
     near: false,
     scroll: false,
-    scale: 5,
-    thin: 5,
-    grow: true,
-    leaveMs: 200,
-    scrollMs: 300,
   });
 });
 
@@ -100,8 +103,8 @@ test('离开与滚动停留：毫秒取整，没写不等于马上消失', () =>
   assert.equal(scrollbarMs(350.4, 0, 3000), 350);
   assert.equal(normalizeScrollbar({ leaveMs: 9000 }).leaveMs, 3000);
   assert.equal(normalizeScrollbar({ leaveMs: -20 }).leaveMs, 0);
-  assert.equal(normalizeScrollbar({ leaveMs: 'nope' }).leaveMs, 200);
-  assert.equal(normalizeScrollbar({}).scrollMs, 300);
+  assert.equal(normalizeScrollbar({ leaveMs: 'nope' }).leaveMs, SB.leaveMs);
+  assert.equal(normalizeScrollbar({}).scrollMs, SB.scrollMs);
   assert.equal(normalizeScrollbar({ scrollMs: 0 }).scrollMs, 0);
   assert.equal(normalizeScrollbar({ scrollMs: 5001 }).scrollMs, 5000);
   assert.equal(normalizeScrollbar({ scrollMs: 1250.6 }).scrollMs, 1251);
