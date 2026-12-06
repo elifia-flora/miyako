@@ -17,6 +17,7 @@
   "main": "out/main/index.js",
   "scripts": {
     "dev": "node tools/dev.mjs",
+    "dev:fast": "node tools/dev.mjs --fast",
     "build": "electron-vite build",
     "start": "node tools/dev.mjs preview",
     "app": "node tools/launch.mjs",

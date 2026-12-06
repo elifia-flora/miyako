@@ -242,6 +242,27 @@ interface FileIndex {
 
 let cache: FileIndex | null = null;
 
+/**
+ * 把「刚刚整目录读过一遍」的结果交给索引缓存。
+ *
+ * 为什么需要它：启动时 `seedFromTracks` 已经把 `data/tracks/*.json` 全部读出来解析过了，
+ * 紧接着 `syncMissingTrackJson` 又要一次索引，`indexOf()` 于是把同一批文件**再读一遍**。
+ * 224 份档案时这一遍约 50ms，按每首 0.24ms 线性涨 —— 曲库上千首就是半秒起。
+ *
+ * 只接受**盘上确实如此**的映射（seed 里补写过 uuid 的，要传新值；没补写的要传 null），
+ * 否则缓存会把「这个文件有 uuid」说谎，之后 `writeTrackJson` 认领档案时会挑错文件。
+ * 任何一次写盘都会把 `cache` 置空（见文件末尾），所以这里不需要额外的失效机制。
+ */
+export function primeFileIndex(dir: string, pairs: { file: string; uuid: string | null }[]): void {
+  const byId = new Map<string, string>();
+  const byFile = new Map<string, string>();
+  for (const p of pairs) {
+    if (p.uuid) byId.set(p.uuid, p.file);
+    byFile.set(p.file, p.uuid ?? '');
+  }
+  cache = { dir, byId, byFile };
+}
+
 function readDocFile(file: string): any | null {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));

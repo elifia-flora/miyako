@@ -9,6 +9,7 @@ import { setAudioPath } from '../ipc/audio';
 import { parsedFor } from '../ipc/analysis';
 import { analysisIdFor, newTrackId } from '../db/ids';
 import { writeFileAtomic } from '../atomic-write.js';
+import { primeFileIndex } from './trackjson';
 
 export interface SeedResult {
   imported: string[];
@@ -29,6 +30,72 @@ function stampUuid(dir: string, file: string, doc: any, uuid: string) {
   writeFileAtomic(path.join(dir, file), JSON.stringify(next, null, 2) + '\n');
 }
 
+/* ==================== 启动索引（.seed-index） ==================== */
+
+/**
+ * 为什么需要这份索引（2026-12-06）：
+ *
+ * `data/tracks/*.json` 是作品层的源，启动时要把它们灌进库。但这意味着**每次启动**
+ * 都要把每一份档案读出来、解析一遍，再看「库里有没有」—— 1 万份时实测：
+ * 光读+解析 2.4 秒，每份一次 `prepare` + `SELECT` 又 1～2 秒，`boot()` 一共 5.4 秒。
+ * 用户感知就是「打开软件要等七八秒」。
+ *
+ * 索引记的是「这份文件上次被读时是什么样」：`mtime + size` 当指纹。
+ * 两个都没变、库里也已经有这个 id → **这次不读文件**，直接按缓存跳过。
+ * 只要有任何一项对不上（改过、换过、少了 uuid），就照旧读文件，不做任何猜测。
+ *
+ * 放在 `data/.seed-index` 而不是 `data/tracks/` 里，是为了不被
+ * `readdirSync().filter(endsWith('.json'))` 当成志愿档案读进来。
+ */
+const CACHE_NAME = '.seed-index';
+const CACHE_VERSION = 1;
+
+/** `[mtimeMs, size, uuid, parentId, audioPath]` */
+type CacheRow = [number, number, string | null, string | null, string | null];
+
+function readSeedCache(dir: string): Map<string, CacheRow> | null {
+  const file = path.join(path.dirname(dir), CACHE_NAME);
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!raw || raw.v !== CACHE_VERSION || typeof raw.files !== 'object') return null;
+    const out = new Map<string, CacheRow>();
+    for (const [name, row] of Object.entries(raw.files as Record<string, unknown>)) {
+      if (!Array.isArray(row) || row.length < 5) continue;
+      const [mtime, size, uuid, parentId, audioPath] = row as any[];
+      if (typeof mtime !== 'number' || typeof size !== 'number') continue;
+      out.set(name, [
+        mtime,
+        size,
+        typeof uuid === 'string' ? uuid : null,
+        typeof parentId === 'string' ? parentId : null,
+        typeof audioPath === 'string' ? audioPath : null,
+      ]);
+    }
+    return out;
+  } catch {
+    // 没有索引 / 坏了 / 版本不对：当作没有，全部照旧解析
+    return null;
+  }
+}
+
+function writeSeedCache(dir: string, rows: Record<string, CacheRow>) {
+  const file = path.join(path.dirname(dir), CACHE_NAME);
+  try {
+    writeFileAtomic(file, JSON.stringify({ v: CACHE_VERSION, files: rows }) + '\n');
+  } catch {
+    // 写不进去只是下次多解析一遍，不该拦住启动
+  }
+}
+
+/** 一份档案在这次启动里需要知道的东西（没解析的档案 `doc` 为 null） */
+type SeedEntry = {
+  file: string;
+  doc: any | null;
+  title: string;
+  uuid: string | null;
+  parentId: string | null;
+  audioPath: string | null;
+};
 
 /**
  * data/tracks/*.json → 数据库。
@@ -46,35 +113,135 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
   const now = Date.now();
 
   /**
-   * 先整批读出来再分配 id：判断「有没有别人占了同一个 id」必须看得到这一批里的全部档案。
-   * 老档案（v2，没有 uuid）以前是逐个 `stableId('trk', 标题)`，同名必然撞，
-   * 而撞了的处理是**静默跳过** —— 第二首同名作品就再也不会出现在库里。
-   * 现在由 `planSeedIds` 统一规划：撞车的后来者换新 id，并把 uuid 写回它自己的 JSON。
+   * 库里已经有哪些 id：一次查完全集，替掉「每份档案一次 prepare + SELECT」。
+   * 1 万份时这是 1～2 秒的差别，而且是纯开销。
    */
-  const entries: { file: string; doc: any; title: string; uuid: string | null }[] = [];
-  for (const file of files) {
+  const known = new Set((db.prepare(`SELECT id FROM track`).all() as any[]).map((r) => r.id));
+
+  const cache = readSeedCache(dir);
+  const fresh: Record<string, CacheRow> = {};
+  const entries: SeedEntry[] = [];
+  let dirty = !cache || cache.size !== files.length;
+
+  const parseOne = (file: string): any | null => {
     try {
-      const doc = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
-      entries.push({
-        file,
-        doc,
-        title: doc.title?.original ?? path.basename(file, '.json'),
-        uuid: typeof doc.uuid === 'string' && doc.uuid ? doc.uuid : null,
-      });
+      return JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
     } catch {
       // 坏 JSON 不该让整个启动挂掉：其余档案照常导入，这一份在日志里留名
       console.warn(`[seed] ${file} 不是合法 JSON，跳过`);
+      return null;
     }
-  }
-  const plan = new Map(
-    planSeedIds(
-      entries.map((e) => ({ file: e.file, uuid: e.uuid, title: e.title })),
-      { mint: newTrackId }
-    ).map((p) => [p.file, p])
-  );
+  };
 
-  for (const entry of entries) {
-    const { file, doc, title } = entry;
+  for (const file of files) {
+    const abs = path.join(dir, file);
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(abs);
+    } catch {
+      // 正在被改写 / 刚被删掉：这一轮不碰它，下次启动再说
+      continue;
+    }
+    const mtime = Math.round(st.mtimeMs);
+    const hit = cache?.get(file);
+    const same = !!hit && hit[0] === mtime && hit[1] === st.size;
+
+    /**
+     * 快路径：指纹没变 + 库里已经有这个 id → 连文件都不读。
+     * `force` 时不走这条（用户明确要求重建）。
+     */
+    if (!force && same && hit![2] && known.has(hit![2]!)) {
+      entries.push({
+        file,
+        doc: null,
+        title: '',
+        uuid: hit![2],
+        parentId: hit![3],
+        audioPath: hit![4],
+      });
+      fresh[file] = hit!;
+      continue;
+    }
+
+    const doc = parseOne(file);
+    if (!doc) continue;
+    dirty = true;
+    const uuid = typeof doc.uuid === 'string' && doc.uuid ? doc.uuid : null;
+    const parentId = typeof doc.parentId === 'string' && doc.parentId ? doc.parentId : null;
+    const audioPath = typeof doc.timeline?.audioPath === 'string' ? doc.timeline.audioPath : null;
+    entries.push({
+      file,
+      doc,
+      title: doc.title?.original ?? path.basename(file, '.json'),
+      uuid,
+      parentId,
+      audioPath,
+    });
+    fresh[file] = [mtime, st.size, uuid, parentId, audioPath];
+  }
+
+  /**
+   * id 规划。只有「有老档案（没 uuid）」或「两个文件声明了同一个 uuid」时才需要看标题；
+   * 其余情况 uuid 就是身份，规划和恒等映射等价 —— 这时不必让缓存命中的档案也解析一遍。
+   */
+  const uuidList = entries.map((e) => e.uuid).filter((u): u is string => !!u);
+  const needPlan = entries.some((e) => !e.uuid) || new Set(uuidList).size !== uuidList.length;
+
+  let plan: Map<string, { file: string; id: string; heal: boolean }>;
+  if (needPlan) {
+    // 很少有：既然要算标题，就必须把刚才跳过的档案补读回来，不能拿空标题去算
+    for (const e of entries) {
+      if (e.doc) continue;
+      const doc = parseOne(e.file);
+      if (!doc) continue;
+      e.doc = doc;
+      e.title = doc.title?.original ?? path.basename(e.file, '.json');
+    }
+    plan = new Map(
+      planSeedIds(
+        entries.map((e) => ({ file: e.file, uuid: e.uuid, title: e.title })),
+        { mint: newTrackId }
+      ).map((p) => [p.file, p])
+    );
+  } else {
+    plan = new Map(entries.map((e) => [e.file, { file: e.file, id: e.uuid!, heal: false }]));
+  }
+
+  /* ---------------- 写库 ---------------- */
+
+  // 语句只编译一次：以前每份档案都 prepare 六个语句，1 万份就是 6 万次编译
+  const insTrack = db.prepare(`
+    INSERT INTO track (id, title, title_lang, title_sort, composer, performer, album, genre, period,
+                       composition_type, form,
+                       duration_ms, file_path, file_hash, notes, extra, added_at, updated_at)
+    VALUES (@id, @title, @titleLang, @titleSort, @composer, @performer, @album, @genre, @period,
+            @compositionType, @form,
+            NULL, NULL, NULL, @notes, @extra, @now, @now)
+  `);
+  const insAnalysis = db.prepare(`
+    INSERT INTO analysis (id, track_id, title, ppq, tempo_value, tempo_unit, meter_num, meter_den,
+                          meter_note, audio_offset_ms, view_id, author, created_at, updated_at)
+    VALUES (@id, @trackId, @title, @ppq, @bpm, @tempoUnit, @num, @den, @meterNote, @offset, 'roman', 'import', @now, @now)
+  `);
+  const insMarker = db.prepare(`
+    INSERT INTO analysis_marker (id, analysis_id, tick, kind, label, num, den, bpm, key_name, start_bar, confidence, note, sort_order)
+    VALUES (@id, @analysisId, @tick, @kind, @label, @num, @den, @bpm, @keyName, @startBar, @confidence, @note, @sortOrder)
+  `);
+  const insEvent = db.prepare(`
+    INSERT INTO analysis_event (id, analysis_id, lane, tick, dur_ticks, text, confidence, parsed, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const insTag = db.prepare(`INSERT OR IGNORE INTO track_tag (track_id, tag_id, weight) VALUES (?, ?, 1)`);
+  const delMarkers = db.prepare(`DELETE FROM analysis_marker WHERE analysis_id = ?`);
+  const delEvents = db.prepare(`DELETE FROM analysis_event WHERE analysis_id = ?`);
+  const delAnalysis = db.prepare(`DELETE FROM analysis WHERE id = ?`);
+  const delTags = db.prepare(`DELETE FROM track_tag WHERE track_id = ?`);
+  const delTrack = db.prepare(`DELETE FROM track WHERE id = ?`);
+  const curAudio = db.prepare(`SELECT file_path FROM track WHERE id = ?`);
+
+  const applyEntry = (entry: SeedEntry) => {
+    const { file, doc } = entry;
+    if (!doc) return; // 缓存命中：库里已有，什么都不用写
     const { id: trackId, heal } = plan.get(file)!;
     const analysisId = analysisIdFor(trackId);
     if (heal) {
@@ -83,16 +250,16 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
       result.healed.push(file);
     }
 
-    const exists = db.prepare(`SELECT 1 FROM track WHERE id = ?`).get(trackId);
+    const exists = known.has(trackId);
 
     /**
      * 音频绑定也由 JSON 驱动：timeline.audioPath 变了就同步进库。
      * 只在文件真的存在时才写，避免把「换机器后的旧路径」当成有效绑定。
      */
-    const audioPath = doc.timeline?.audioPath as string | undefined;
+    const audioPath = entry.audioPath;
     const syncAudio = () => {
       if (!audioPath || !fs.existsSync(audioPath)) return;
-      const cur = db.prepare(`SELECT file_path FROM track WHERE id = ?`).get(trackId) as any;
+      const cur = curAudio.get(trackId) as any;
       if (cur?.file_path === audioPath) return;
       setAudioPath({ db, dataDir }, trackId, audioPath);
     };
@@ -100,7 +267,7 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
     if (exists && !force) {
       syncAudio();
       result.skipped.push(file);
-      continue;
+      return;
     }
 
     const ppq = doc.timeline?.ppq ?? 480;
@@ -111,179 +278,196 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
     const meter = doc.basic?.meter ? parseMeter(doc.basic.meter) : null;
     const bpm = doc.basic?.bpm ?? null;
 
-    const run = db.transaction(() => {
-      if (exists) {
-        db.prepare(`DELETE FROM analysis_marker WHERE analysis_id = ?`).run(analysisId);
-        db.prepare(`DELETE FROM analysis_event WHERE analysis_id = ?`).run(analysisId);
-        db.prepare(`DELETE FROM analysis WHERE id = ?`).run(analysisId);
-        db.prepare(`DELETE FROM track_tag WHERE track_id = ?`).run(trackId);
-        db.prepare(`DELETE FROM track WHERE id = ?`).run(trackId);
-      }
+    if (exists) {
+      delMarkers.run(analysisId);
+      delEvents.run(analysisId);
+      delAnalysis.run(analysisId);
+      delTags.run(trackId);
+      delTrack.run(trackId);
+    }
 
-      db.prepare(`
-        INSERT INTO track (id, title, title_lang, title_sort, composer, performer, album, genre, period,
-                           composition_type, form,
-                           duration_ms, file_path, file_hash, notes, extra, added_at, updated_at)
-        VALUES (@id, @title, @titleLang, @titleSort, @composer, @performer, @album, @genre, @period,
-                @compositionType, @form,
-                NULL, NULL, NULL, @notes, @extra, @now, @now)
-      `).run({
-        id: trackId,
-        title,
-        // 只收短代码（en / ja / zh…）。老档案写的是 "English" 这种全名，由 normalizeLang 认下来
-        titleLang: normalizeLang(doc.title?.lang),
-        titleSort: title.toLowerCase(),
-        composer: doc.credits?.composer ?? null,
-        performer: doc.credits?.performer ?? null,
-        album: doc.album ?? null,
-        genre: doc.genre ?? null,
-        // 体裁 / 曲式：存词表 id（symphony / sonata），显示名随界面语言变
-        compositionType: doc.compositionType ?? null,
-        form: doc.form ?? null,
-        period: doc.period ?? null,
-        notes: doc.basic?.description ?? null,
-        // extra 是「不配进列」的档案余量：副标题、别名、制作名单、外链、情绪标签
-        extra: JSON.stringify({
-          source: file,
-          meterNote: doc.basic?.meterNote ?? null,
-          // 标题模板的四个数据项：没有就不写，模板展开时会整段省略
-          formNumber: doc.basic?.formNumber ?? null,
-          opusNumber: doc.basic?.opusNumber ?? null,
-          // subForm 是旧键：外部旧档案也认，读进来统一存成 subType
-          subType: doc.basic?.subType ?? doc.basic?.subForm ?? null,
-          tempoTerm: doc.basic?.tempoTerm ?? null,
-          subtitle: doc.title?.subtitle ?? null,
-          aliases: doc.title?.aliases ?? [],
-          instrumentationAbstract: doc.instrumentation?.abstract ?? null,
-          credits: doc.credits ?? null,
-          links: doc.links ?? null,
-          moods: doc.moods ?? [],
-          ...(typeof doc.progress === 'string' && doc.progress.trim() ? { progress: doc.progress.trim() } : {}),
-          // 封面 / 歌词：路径相对 data 目录，或者相对素材目录
-          covers: doc.covers ?? null,
-          lyrics: doc.lyrics ?? null,
-          ...(doc.instrumental === true ? { instrumental: true } : {}),
-        }),
-        now,
-      });
-
-      db.prepare(`
-        INSERT INTO analysis (id, track_id, title, ppq, tempo_value, tempo_unit, meter_num, meter_den,
-                              meter_note, audio_offset_ms, view_id, author, created_at, updated_at)
-        VALUES (@id, @trackId, @title, @ppq, @bpm, @tempoUnit, @num, @den, @meterNote, @offset, 'roman', 'import', @now, @now)
-      `).run({
-        id: analysisId,
-        trackId,
-        title,
-        ppq,
-        bpm,
-        tempoUnit: doc.basic?.tempoUnit ?? null,
-        num: meter?.num ?? null,
-        den: meter?.den ?? null,
-        // meterType 不再入库：单/复拍子是规则算出来的（shared/meter.js），不是档案内容
+    insTrack.run({
+      id: trackId,
+      title: entry.title,
+      // 只收短代码（en / ja / zh…）。老档案写的是 "English" 这种全名，由 normalizeLang 认下来
+      titleLang: normalizeLang(doc.title?.lang),
+      titleSort: entry.title.toLowerCase(),
+      composer: doc.credits?.composer ?? null,
+      performer: doc.credits?.performer ?? null,
+      album: doc.album ?? null,
+      genre: doc.genre ?? null,
+      // 体裁 / 曲式：存词表 id（symphony / sonata），显示名随界面语言变
+      compositionType: doc.compositionType ?? null,
+      form: doc.form ?? null,
+      period: doc.period ?? null,
+      notes: doc.basic?.description ?? null,
+      // extra 是「不配进列」的档案余量：副标题、别名、制作名单、外链、情绪标签
+      extra: JSON.stringify({
+        source: file,
         meterNote: doc.basic?.meterNote ?? null,
-        offset: doc.timeline?.audioOffsetMs ?? 0,
-        now,
-      });
-
-      // 拍号 marker 只是换算的锚：未标注时就不写 —— 网格/播放会按 4/4 兜底。
-      // 段落 startBar 仍按 4/4 折算（与界面在未标注时的表现一致）。
-      const meterMarkers = computeStartBars(
-        [{ tick: 0, num: meter?.num ?? 4, den: meter?.den ?? 4 }],
-        ppq
-      );
-      const insMarker = db.prepare(`
-        INSERT INTO analysis_marker (id, analysis_id, tick, kind, label, num, den, bpm, key_name, start_bar, confidence, note, sort_order)
-        VALUES (@id, @analysisId, @tick, @kind, @label, @num, @den, @bpm, @keyName, @startBar, @confidence, @note, @sortOrder)
-      `);
-      if (meter) {
-        insMarker.run({
-          id: `${analysisId}:meter:0`, analysisId, tick: 0, kind: 'meter',
-          label: doc.basic?.meter ?? null, num: meter.num, den: meter.den, bpm: null, keyName: null,
-          startBar: 1, confidence: 'confirmed', note: doc.basic?.meterNote ?? null, sortOrder: 0,
-        });
-      }
-
-      /**
-       * 段落只认 `tick`（schema v4）。
-       *
-       * `bar`（第几小节）完全能从 tick + 拍号链推出来，写进档案就是第二份真相：
-       * 改拍号之后它立刻过期，而没人会记得同步。所以这里**不再用 bar 兜底** ——
-       * 没有 tick 的段落直接跳过（并在控制台点名文件），
-       * 让「写了小节数」这件事第一次就暴露，而不是悄悄生效。
-       */
-      for (const s of doc.timeline?.sections ?? []) {
-        if (s.bar != null) {
-          warns.push(`${file}: 段落还在写 "bar"（小节数），已忽略 —— 只认 tick`);
-        }
-        if (typeof s.tick !== 'number' || !Number.isFinite(s.tick)) {
-          warns.push(`${file}: 有段落缺少 tick，已跳过（label=${JSON.stringify(s.label ?? null)}）`);
-          continue;
-        }
-        const tick = s.tick;
-        insMarker.run({
-          id: `${analysisId}:section:${tick}`, analysisId, tick, kind: 'section',
-          label: s.label ?? null, num: null, den: null, bpm: null, keyName: null,
-          startBar: tickToBarBeat(meterMarkers, tick, ppq).bar,
-          confidence: 'confirmed', note: null, sortOrder: 0,
-        });
-      }
-
-      for (const k of doc.timeline?.keys ?? []) {
-        insMarker.run({
-          id: `${analysisId}:key:${k.tick}`, analysisId, tick: k.tick, kind: 'key',
-          label: null, num: null, den: null, bpm: null, keyName: k.keyName ?? null,
-          startBar: tickToBarBeat(meterMarkers, k.tick, ppq).bar,
-          confidence: k.confidence ?? 'confirmed', note: k.note ?? null, sortOrder: 0,
-        });
-      }
-
-      // 事件：JSON 里带了和弦/织体就一起入库，parsed 按当时生效的调性算好
-      const insEvent = db.prepare(`
-        INSERT INTO analysis_event (id, analysis_id, lane, tick, dur_ticks, text, confidence, parsed, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      const keyList = (doc.timeline?.keys ?? [])
-        .slice()
-        .sort((a: any, b: any) => (a.tick ?? 0) - (b.tick ?? 0));
-      const keyAt = (tick: number) => {
-        let hit: string | null = null;
-        for (const k of keyList) if ((k.tick ?? 0) <= tick) hit = k.keyName ?? null;
-        return hit;
-      };
-      for (const ev of doc.events ?? []) {
-        const tick = Math.round(ev.tick ?? 0);
-        // 老档案里没写 lane 的事件：那时还没有字母和弦视图，按级数处理。
-        // 字母和弦是后来才有的，且一定会自带 lane = 'chord'。
-        const lane = ev.lane ?? 'degree';
-        const text = String(ev.text ?? ev.chord ?? '');
-        if (!text) continue;
-        insEvent.run(
-          `${analysisId}:${lane}:${tick}`,
-          analysisId,
-          lane,
-          tick,
-          Math.round(ev.durTicks ?? ev.dur_ticks ?? 480),
-          text,
-          ev.confidence ?? 'confirmed',
-          parsedFor(lane, text, keyAt(tick)),
-          now
-        );
-      }
-
-      // 标签：先挂词表里能确认的，未命中的这里不猜
-      const insTT = db.prepare(`INSERT OR IGNORE INTO track_tag (track_id, tag_id, weight) VALUES (?, ?, 1)`);
-      for (const id of doc.instrumentIds ?? []) {
-        if (vocab.byId.has(id)) insTT.run(trackId, id);
-      }
-      for (const t of doc.techniques ?? []) {
-        if (vocab.byId.has(t.id)) insTT.run(trackId, t.id);
-      }
+        // 标题模板的四个数据项：没有就不写，模板展开时会整段省略
+        formNumber: doc.basic?.formNumber ?? null,
+        opusNumber: doc.basic?.opusNumber ?? null,
+        // subForm 是旧键：外部旧档案也认，读进来统一存成 subType
+        subType: doc.basic?.subType ?? doc.basic?.subForm ?? null,
+        tempoTerm: doc.basic?.tempoTerm ?? null,
+        subtitle: doc.title?.subtitle ?? null,
+        aliases: doc.title?.aliases ?? [],
+        instrumentationAbstract: doc.instrumentation?.abstract ?? null,
+        credits: doc.credits ?? null,
+        links: doc.links ?? null,
+        moods: doc.moods ?? [],
+        ...(typeof doc.progress === 'string' && doc.progress.trim() ? { progress: doc.progress.trim() } : {}),
+        // 封面 / 歌词：路径相对 data 目录，或者相对素材目录
+        covers: doc.covers ?? null,
+        lyrics: doc.lyrics ?? null,
+        ...(doc.instrumental === true ? { instrumental: true } : {}),
+      }),
+      now,
     });
-    run();
-    syncAudio();
 
+    insAnalysis.run({
+      id: analysisId,
+      trackId,
+      title: entry.title,
+      ppq,
+      bpm,
+      tempoUnit: doc.basic?.tempoUnit ?? null,
+      num: meter?.num ?? null,
+      den: meter?.den ?? null,
+      // meterType 不再入库：单/复拍子是规则算出来的（shared/meter.js），不是档案内容
+      meterNote: doc.basic?.meterNote ?? null,
+      offset: doc.timeline?.audioOffsetMs ?? 0,
+      now,
+    });
+
+    // 拍号 marker 只是换算的锚：未标注时就不写 —— 网格/播放会按 4/4 兜底。
+    // 段落 startBar 仍按 4/4 折算（与界面在未标注时的表现一致）。
+    const meterMarkers = computeStartBars([{ tick: 0, num: meter?.num ?? 4, den: meter?.den ?? 4 }], ppq);
+    if (meter) {
+      insMarker.run({
+        id: `${analysisId}:meter:0`,
+        analysisId,
+        tick: 0,
+        kind: 'meter',
+        label: doc.basic?.meter ?? null,
+        num: meter.num,
+        den: meter.den,
+        bpm: null,
+        keyName: null,
+        startBar: 1,
+        confidence: 'confirmed',
+        note: doc.basic?.meterNote ?? null,
+        sortOrder: 0,
+      });
+    }
+
+    /**
+     * 段落只认 `tick`（schema v4）。
+     *
+     * `bar`（第几小节）完全能从 tick + 拍号链推出来，写进档案就是第二份真相：
+     * 改拍号之后它立刻过期，而没人会记得同步。所以这里**不再用 bar 兜底** ——
+     * 没有 tick 的段落直接跳过（并在控制台点名文件），
+     * 让「写了小节数」这件事第一次就暴露，而不是悄悄生效。
+     */
+    for (const s of doc.timeline?.sections ?? []) {
+      if (s.bar != null) {
+        warns.push(`${file}: 段落还在写 "bar"（小节数），已忽略 —— 只认 tick`);
+      }
+      if (typeof s.tick !== 'number' || !Number.isFinite(s.tick)) {
+        warns.push(`${file}: 有段落缺少 tick，已跳过（label=${JSON.stringify(s.label ?? null)}）`);
+        continue;
+      }
+      const tick = s.tick;
+      insMarker.run({
+        id: `${analysisId}:section:${tick}`,
+        analysisId,
+        tick,
+        kind: 'section',
+        label: s.label ?? null,
+        num: null,
+        den: null,
+        bpm: null,
+        keyName: null,
+        startBar: tickToBarBeat(meterMarkers, tick, ppq).bar,
+        confidence: 'confirmed',
+        note: null,
+        sortOrder: 0,
+      });
+    }
+
+    for (const k of doc.timeline?.keys ?? []) {
+      insMarker.run({
+        id: `${analysisId}:key:${k.tick}`,
+        analysisId,
+        tick: k.tick,
+        kind: 'key',
+        label: null,
+        num: null,
+        den: null,
+        bpm: null,
+        keyName: k.keyName ?? null,
+        startBar: tickToBarBeat(meterMarkers, k.tick, ppq).bar,
+        confidence: k.confidence ?? 'confirmed',
+        note: k.note ?? null,
+        sortOrder: 0,
+      });
+    }
+
+    // 事件：JSON 里带了和弦/织体就一起入库，parsed 按当时生效的调性算好
+    const keyList = (doc.timeline?.keys ?? [])
+      .slice()
+      .sort((a: any, b: any) => (a.tick ?? 0) - (b.tick ?? 0));
+    const keyAt = (tick: number) => {
+      let hit: string | null = null;
+      for (const k of keyList) if ((k.tick ?? 0) <= tick) hit = k.keyName ?? null;
+      return hit;
+    };
+    for (const ev of doc.events ?? []) {
+      const tick = Math.round(ev.tick ?? 0);
+      // 老档案里没写 lane 的事件：那时还没有字母和弦视图，按级数处理。
+      // 字母和弦是后来才有的，且一定会自带 lane = 'chord'。
+      const lane = ev.lane ?? 'degree';
+      const text = String(ev.text ?? ev.chord ?? '');
+      if (!text) continue;
+      insEvent.run(
+        `${analysisId}:${lane}:${tick}`,
+        analysisId,
+        lane,
+        tick,
+        Math.round(ev.durTicks ?? ev.dur_ticks ?? 480),
+        text,
+        ev.confidence ?? 'confirmed',
+        parsedFor(lane, text, keyAt(tick)),
+        now
+      );
+    }
+
+    // 标签：先挂词表里能确认的，未命中的这里不猜
+    for (const id of doc.instrumentIds ?? []) {
+      if (vocab.byId.has(id)) insTag.run(trackId, id);
+    }
+    for (const t of doc.techniques ?? []) {
+      if (vocab.byId.has(t.id)) insTag.run(trackId, t.id);
+    }
+
+    known.add(trackId);
     result.imported.push(file);
+    syncAudio();
+  };
+
+  /**
+   * 分块提交：以前每份档案一个事务（1 万份 = 1 万次 commit，WAL + FTS 触发器每次都刷盘），
+   * 实测首次导入 24 秒里绝大部分耗在这。现在每 200 份一次。
+   * 不一次性包完是因为中途异常时，已提交的那几批还能留下来，下次接着补。
+   */
+  const BATCH = 200;
+  const toWrite = entries.filter((e) => e.doc);
+  for (let i = 0; i < toWrite.length; i += BATCH) {
+    const slice = toWrite.slice(i, i + BATCH);
+    db.transaction(() => {
+      for (const e of slice) applyEntry(e);
+    })();
   }
 
   /**
@@ -293,10 +477,37 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
   const setParent = db.prepare(`UPDATE track SET parent_id = ? WHERE id = ?`);
   const parentExists = db.prepare(`SELECT 1 FROM track WHERE id = ? AND deleted_at IS NULL`);
   for (const entry of entries) {
-    const pid = typeof entry.doc.parentId === 'string' && entry.doc.parentId ? entry.doc.parentId : null;
-    if (!pid) continue;
+    if (!entry.parentId) continue;
     const { id: trackId } = plan.get(entry.file)!;
-    if (parentExists.get(pid)) setParent.run(pid, trackId);
+    if (parentExists.get(entry.parentId)) setParent.run(entry.parentId, trackId);
+  }
+
+  /**
+   * 把这一遍读到的档案直接交给索引缓存。
+   *
+   * `syncMissingTrackJson`（boot 里紧接着的一步）要一份「uuid ↔ 文件名」索引，
+   * 它自己会把同一个目录**再读一遍**。224 份时约 50ms，按每首 0.24ms 线性涨，
+   * 曲库上千首就是半秒级的纯重复 IO。
+   *
+   * 只交盘上确实如此的映射：撞车补写过 uuid 的那几份用新 id，其余用它原来的 uuid
+   * （没有 uuid 的老档案照旧不登记，和 `indexOf()` 的规则保持一致）。
+   */
+  const healed = new Set(result.healed);
+  primeFileIndex(
+    dir,
+    entries.map((e) => ({
+      file: e.file,
+      uuid: healed.has(e.file) ? plan.get(e.file)!.id : e.uuid,
+    }))
+  );
+
+  // 索引只在真的有变化时重写：1 万份约 600KB，每次启动都写是没必要的 IO
+  if (dirty) {
+    for (const file of healed) {
+      const row = fresh[file];
+      if (row) row[2] = plan.get(file)!.id; // 补写过 uuid：盘上确实变了
+    }
+    writeSeedCache(dir, fresh);
   }
 
   for (const w of warns) console.warn(`[seed] ${w}`);

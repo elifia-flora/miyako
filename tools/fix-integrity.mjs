@@ -159,14 +159,97 @@ function targetsFor(root) {
 }
 
 /**
+ * 缓存戳的位置：系统临时目录，按仓库根的哈希区分。
+ * 放临时目录而不是仓库里，是因为它描述的是「这台机器的这次会话」，
+ * 不该被 commit，也不该跟着仓库走（换台机器时 Medium 与否本来就不一样）。
+ */
+function stampPath(root) {
+  let h = 0x811c9dc5;
+  const s = path.resolve(root).toLowerCase();
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return path.join(os.tmpdir(), `ma-integrity-${(h >>> 0).toString(16)}.json`);
+}
+
+/** TTL：默认 10 分钟。`MA_INTEGRITY_TTL_MS=0` 或负数 = 不缓存（每次真查）。 */
+function defaultCacheMs() {
+  const raw = process.env.MA_INTEGRITY_TTL_MS;
+  if (raw === undefined || raw === '') return 10 * 60_000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** @returns {{ root: string, at: number } | null} */
+function readStamp(root, cacheMs) {
+  try {
+    const p = stampPath(root);
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (!raw || path.resolve(String(raw.root ?? '')) !== path.resolve(root)) return null;
+    const at = Number(raw.at);
+    if (!Number.isFinite(at) || at > Date.now() + 60_000) return null;
+    if (Date.now() - at > cacheMs) return null;
+    return { root: String(raw.root), at };
+  } catch {
+    return null;
+  }
+}
+
+function writeStamp(root) {
+  try {
+    fs.writeFileSync(stampPath(root), JSON.stringify({ root: path.resolve(root), at: Date.now() }), 'utf8');
+  } catch {
+    /* 写不了缓存不影响结论，下次就多查一遍 */
+  }
+}
+
+function clearStamp(root) {
+  try {
+    fs.unlinkSync(stampPath(root));
+  } catch {
+    /* 没有就算了 */
+  }
+}
+
+/**
  * 检查 +（可选）自动修复。
  *
- * @param {{ root?: string, quiet?: boolean, autoFix?: boolean }} opts
- * @returns {{ ok: boolean, repaired: string[], remaining: string[], targets: Array<Record<string, unknown>> }}
+ * ## 结果缓存（2026-12-06）
+ *
+ * 每次 `npm run dev` 都要跑 4 次 `icacls`（仓库根、node_modules/electron、
+ * electron.exe、out），每次约 80ms —— 这是启动里最纯粹的一笔固定开销，
+ * 而「完整性标签是不是 Medium」在几分钟内几乎不会变：只有沙箱工具
+ * （DSH 的 workspace-write）会打 Low，而它不会在一次编辑期间反复切。
+ *
+ * 所以「刚查过且全部正常」可以复用 `cacheMs`（默认 10 分钟）：
+ * 命中时一个进程都不起，直接放行。**只缓存成功结果** —— 一旦发现 Low，
+ * 立刻删掉缓存并照常修复，失败路径永远走完整检查。
+ *
+ * 失效条件：TTL 到期、root 变了、缓存文件被删。
+ * 想强制重查：`node tools/fix-integrity.mjs --force`，或把环境变量
+ * `MA_INTEGRITY_TTL_MS=0`（启动器会把环境原样传给子进程）。
+ *
+ * @param {{ root?: string, quiet?: boolean, autoFix?: boolean, cacheMs?: number, force?: boolean }} opts
+ * @returns {{ ok: boolean, repaired: string[], remaining: string[], targets: Array<Record<string, unknown>>, cached?: boolean }}
  */
-export function ensureIntegrity({ root = DEFAULT_ROOT, quiet = false, autoFix = true } = {}) {
+export function ensureIntegrity({
+  root = DEFAULT_ROOT,
+  quiet = false,
+  autoFix = true,
+  cacheMs = defaultCacheMs(),
+  force = false,
+} = {}) {
   if (process.platform !== 'win32') {
     return { ok: true, repaired: [], remaining: [], targets: [] };
+  }
+
+  if (!force && cacheMs > 0) {
+    const hit = readStamp(root, cacheMs);
+    if (hit) {
+      if (!quiet) console.log(`[integrity] 跳过检查（${Math.round((Date.now() - hit.at) / 1000)} 秒前确认过全部 Medium）`);
+      return { ok: true, repaired: [], remaining: [], targets: [], cached: true };
+    }
   }
 
   const targets = targetsFor(root).filter((t) => fs.existsSync(t.path) || t.required);
@@ -182,6 +265,7 @@ export function ensureIntegrity({ root = DEFAULT_ROOT, quiet = false, autoFix = 
   const low = rows.filter((r) => r.state.level === 'low');
 
   if (low.length === 0) {
+    writeStamp(root);
     if (!quiet) {
       const summary = rows
         .map((r) => `${r.label}=${r.state.level}`)
@@ -190,6 +274,9 @@ export function ensureIntegrity({ root = DEFAULT_ROOT, quiet = false, autoFix = 
     }
     return { ok: true, repaired: [], remaining: [], targets: rows };
   }
+
+  // 一旦发现 Low，缓存立刻作废：修复失败时下次必须重新查，不能被「上次是好的」骗过去
+  clearStamp(root);
 
   const names = low.map((r) => r.label).join('、');
   if (quiet) console.log(`[integrity] Low Mandatory Level found: ${names}; repairing...`);
@@ -212,6 +299,7 @@ export function ensureIntegrity({ root = DEFAULT_ROOT, quiet = false, autoFix = 
   const ok = remaining.length === 0;
 
   if (ok) {
+    writeStamp(root);
     if (quiet) console.log(`[integrity] repaired: ${repaired.join(', ') || 'ok'}`);
     else console.log(`[integrity] 已修复为 Medium：${repaired.join('、') || '（无需改动）'}`);
   } else {
@@ -235,8 +323,9 @@ const isMain =
 if (isMain) {
   const argv = process.argv.slice(2);
   const quiet = argv.includes('--quiet') || argv.includes('--auto');
+  const force = argv.includes('--force');
   const pi = argv.indexOf('--path');
   const root = pi >= 0 && argv[pi + 1] ? path.resolve(argv[pi + 1]) : DEFAULT_ROOT;
-  const result = ensureIntegrity({ root, quiet });
+  const result = ensureIntegrity({ root, quiet, force });
   process.exitCode = result.ok ? 0 : 1;
 }

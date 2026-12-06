@@ -404,7 +404,15 @@ function boot() {
   console.log(`[vocab] ${sync.tags} 标签 / ${sync.edges} 边 / ${sync.aliases} 别名`);
 
   const seeded = seedFromTracks(handle.db, dataDir, vocab);
-  if (seeded.imported.length) console.log(`[seed] 导入 ${seeded.imported.join(', ')}`);
+  /**
+   * 首次导入 1 万份档案时，把文件名全部 join 成一行会写出 12 万字符的日志
+   * （实测 124KB 单行），刷屏还没人看。只报数量 + 前几个，细节要查就去库里看。
+   */
+  if (seeded.imported.length) {
+    const head = seeded.imported.slice(0, 8).join(', ');
+    const more = seeded.imported.length > 8 ? ` …等 ${seeded.imported.length} 份` : '';
+    console.log(`[seed] 导入 ${seeded.imported.length} 份：${head}${more}`);
+  }
   if (seeded.skipped.length) console.log(`[seed] 已存在跳过 ${seeded.skipped.length} 首`);
   // 同名老档案撞车：后来那份换了新 id 并写回文件。这条日志很重要 ——
   // 撞车本身没有任何界面提示，只在「库里多出一首同名曲目」时才看得见。

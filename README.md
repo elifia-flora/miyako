@@ -133,6 +133,7 @@ npm run app:debug            # 启动窗口并开 CDP（http://127.0.0.1:9222/js
 | `data/tracks/*.json` | **档案源**：启动时 seed 进库；界面上的改动会实时写回（登记作品也会落一份） |
 | `data/tracks/.archive/` | 删除的曲目挪到这里（带 `archivedAt`），「维护 → 已归档作品」可彻底删除 |
 | `data/atlas.db` | SQLite（开发期直接放这儿，方便和 JSON 并排看） |
+| `data/.seed-index` | 启动索引：每份档案的 `mtime + size + uuid`。有它，启动时没变过的档案不再重新解析（1 万份从 5.4 秒降到 1.8 秒）。**删掉不丢数据**，只是下次启动把档案重读一遍 |
 | `logs/` | 运行日志（`boot.log` 等；`start.cmd` / `start.py` 也读这里，已 gitignore） |
 | `src/shared/barbeat.js` | tick / 小节 / 拍 / 毫秒 换算内核，纯函数，`node --test` 直接跑 |
 | `src/shared/grid.js` | 「格」的数学：每格 tick、框选对齐、选区描述；同样是纯函数 |
