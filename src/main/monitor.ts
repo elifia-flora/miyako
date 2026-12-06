@@ -44,9 +44,11 @@ import {
   foldCaseFor,
   intervalMs,
   isDupIgnored,
+  mediaClass,
   monitorPathKey,
   normalizeMonitorDir,
   normalizeMonitorConfig,
+  stabilityPlan,
   statusTone,
   withIgnoredDup,
 } from '../shared/monitor.js';
@@ -58,17 +60,21 @@ import { softDeleteTrack } from './ipc/tracks';
 
 /* ---------------- 参数 ---------------- */
 
-/** 稳定性采样：三次、间隔 300ms、最多等 15s（复制一个 200MB 无损也够了） */
-const SAMPLE_INTERVAL = 300;
-const STABLE_SAMPLES = 3;
-const STABLE_TIMEOUT = 15_000;
+/**
+ * 稳定性采样：**不再固定 300ms**。间隔与超时由 `stabilityPlan()` 按文件体积 + 盘速给，
+ * 判据仍是「连续三次读数一致」（见 shared/monitor.js 里那段说明）。
+ */
 
 /** 事件防抖：安静 400ms 算一次操作结束，最长等 2.5s（边下边写的文件不能无限等） */
 const QUIET_MS = 400;
 const MAX_WAIT_MS = 2500;
 
-/** 目录结构变化（新建/删除子目录）的合并窗口 */
-const STRUCTURE_MS = 350;
+/**
+ * 目录结构变化的合并窗口。从 350ms 放宽到 1200ms 的理由：
+ * 结构事件现在**不再走整棵树**（只 stat 事件点名的那个路径），所以放宽不会漏掉东西；
+ * 而写 `.jpg`/`.srt` 的程序往往几百毫秒一次，350ms 会让脉冲一直连着触发。
+ */
+const STRUCTURE_MS = 1200;
 
 /** 「目录刚才不见了、现在回来没有」的巡检间隔 */
 const HEALTH_MS = 10_000;
@@ -119,6 +125,10 @@ interface DirRuntime {
   scanTimer: NodeJS.Timeout | null;
   flushTimer: NodeJS.Timeout | null;
   structureTimer: NodeJS.Timeout | null;
+  /** 这一轮结构脉冲要检查的目录（事件点名的那些）；空集合 + `pulseFull` 表示不知道改了什么 */
+  pulseDirs: Set<string>;
+  /** 事件里没带名字（`name === null`）时只能整树对账 */
+  pulseFull: boolean;
   batcher: EventBatcher;
   jobs: Job[];
   busy: boolean;
@@ -301,6 +311,12 @@ export class MonitorService {
   private active = 0;
   private healthTimer: NodeJS.Timeout | null = null;
   private broadcastTimer: NodeJS.Timeout | null = null;
+  /**
+   * 最近实测的读吞吐（字节/秒，EMA）。只用来判「这块盘快不快」，进而决定稳定性采样间隔。
+   * 放在服务上而不是每个目录：同一台机器上几个监控目录几乎总是同一批盘。
+   * 0 = 还没量过，按 normal 处理。
+   */
+  private readBps = 0;
   readonly logFile: string;
 
   constructor(deps: MonitorDeps) {
@@ -691,6 +707,8 @@ export class MonitorService {
       scanTimer: null,
       flushTimer: null,
       structureTimer: null,
+      pulseDirs: new Set(),
+      pulseFull: false,
       batcher: new EventBatcher({ quietMs: QUIET_MS, maxWaitMs: MAX_WAIT_MS }),
       jobs: [],
       busy: false,
@@ -846,7 +864,7 @@ export class MonitorService {
      * 这时没法知道是哪个文件 → 整目录补扫一次（比对已知路径，代价可控）。
      */
     if (!name) {
-      this.scheduleStructurePulse(rt);
+      this.scheduleStructurePulse(rt, null);
       return;
     }
     const full = path.join(dir, String(name));
@@ -855,8 +873,11 @@ export class MonitorService {
       this.armFlush(rt);
       return;
     }
-    // 不是音频：可能是子目录被新建 / 删除 / 改名。合并一下再看
-    this.scheduleStructurePulse(rt);
+    /**
+     * 不是音频：可能是子目录被新建 / 删除 / 改名 —— 也可能只是有人写了一张封面。
+     * 只把**这个路径**交给脉冲，由它 stat 一下决定要不要对账，绝不整树重扫。
+     */
+    this.scheduleStructurePulse(rt, full);
   }
 
   private armFlush(rt: DirRuntime): void {
@@ -884,31 +905,110 @@ export class MonitorService {
    *     （文件没动过，动的只是它爹）—— 只有补扫才看得见；
    *   - 一个目录被删掉时，它下面的 watcher 会变成一堆死句柄。
    */
-  private scheduleStructurePulse(rt: DirRuntime): void {
+  private scheduleStructurePulse(rt: DirRuntime, changed: string | null): void {
+    if (changed == null) rt.pulseFull = true;
+    else rt.pulseDirs.add(changed);
     if (rt.structureTimer) return;
     rt.structureTimer = setTimeout(() => {
       rt.structureTimer = null;
       if (this.stopped || rt.removed || !rt.cfg.enabled) return;
-      void this.structurePulse(rt);
+      const full = rt.pulseFull;
+      const dirs = [...rt.pulseDirs];
+      rt.pulseFull = false;
+      rt.pulseDirs.clear();
+      void this.structurePulse(rt, full ? null : dirs);
     }, STRUCTURE_MS);
     if (typeof rt.structureTimer.unref === 'function') rt.structureTimer.unref();
   }
 
-  private async structurePulse(rt: DirRuntime): Promise<void> {
-    let dirs: string[] = [];
+  /**
+   * @param dirs `null` = 事件没带名字，只能整树对账；否则只检查事件点名的那些路径。
+   *
+   * 为什么不再每次整树走（2026-12-06）：写封面、歌词、`.part` 的程序往往几百毫秒一次，
+   * 每来一次就把整棵树 `readdir` 一遍，在 HDD 上等于「目录数 × 寻道」的永久负载。
+   * 而这类文件根本不影响结构。现在只 `stat` 事件点名的那个路径：
+   * 是目录 → 补挂 watcher + 补扫这一子树；目录没了 → 收掉它和它下面的句柄；
+   * 是普通文件 → 什么都不做。
+   */
+  private async structurePulse(rt: DirRuntime, dirs: string[] | null): Promise<void> {
+    if (dirs) {
+      let touched = false;
+      for (const target of dirs) {
+        if (!this.withinRoot(rt, target)) continue;
+        let st: fs.Stats | null = null;
+        try {
+          st = await fsp.stat(target);
+        } catch {
+          st = null;
+        }
+        if (st?.isDirectory()) {
+          // 新子目录（含「整个文件夹被拖进来」）：它里面的旧文件不会有事件，只能补扫
+          let subtree: string[] = [target];
+          try {
+            const walked = await walkTree(target, { wantFiles: false });
+            if (walked.dirs.length) subtree = walked.dirs;
+          } catch {
+            /* 刚建就被删：按单目录处理 */
+          }
+          for (const d of subtree) {
+            const key = this.pkey(d);
+            if (rt.watchers.has(key)) continue;
+            if (rt.watchers.size >= MAX_WATCH_DIRS) break;
+            this.addWatcher(rt, d);
+            rt.knownDirs.add(key);
+          }
+          this.enqueueScan(rt, target);
+          touched = true;
+        } else if (!st) {
+          // 目录/文件没了：只有本来挂着 watcher 的才值得广播
+          if (this.dropWatchersUnder(rt, target)) touched = true;
+        }
+        // 普通文件（.jpg / .cue / .srt）：结构没变，什么也不做
+      }
+      if (touched) this.broadcast();
+      return;
+    }
+
+    let scanned: string[] = [];
     try {
-      dirs = (await walkTree(rt.cfg.path, { wantFiles: false })).dirs;
+      scanned = (await walkTree(rt.cfg.path, { wantFiles: false })).dirs;
     } catch {
       void this.checkRoot(rt);
       return;
     }
     const before = rt.knownDirs;
-    const fresh = dirs.filter((d) => !before.has(this.pkey(d)));
-    this.syncWatchers(rt, dirs);
+    const fresh = scanned.filter((d) => !before.has(this.pkey(d)));
+    this.syncWatchers(rt, scanned);
     // 新出现的子目录里可能有「刚被拖进来」的文件：补扫这几个子树
     for (const d of fresh.slice(0, 32)) this.enqueueScan(rt, d);
     if (fresh.length > 32) this.enqueueScan(rt, rt.cfg.path);
     this.broadcast();
+  }
+
+  /** 这个路径在监控根之内吗（事件可能来自已经被拔掉的盘 / 别的卷） */
+  private withinRoot(rt: DirRuntime, p: string): boolean {
+    const root = this.pkey(rt.cfg.path);
+    const key = this.pkey(p);
+    return key === root || key.startsWith(root + '/');
+  }
+
+  /** 收掉某个目录及其所有子目录的 watcher。返回「有没有真的收掉东西」 */
+  private dropWatchersUnder(rt: DirRuntime, dir: string): boolean {
+    const key = this.pkey(dir);
+    const prefix = key + '/';
+    let dropped = false;
+    for (const [k, w] of [...rt.watchers]) {
+      if (k !== key && !k.startsWith(prefix)) continue;
+      try {
+        w.close();
+      } catch {
+        /* 已经死掉的句柄 */
+      }
+      rt.watchers.delete(k);
+      rt.knownDirs.delete(k);
+      dropped = true;
+    }
+    return dropped;
   }
 
   /* ---- 内部：队列 ---- */
@@ -1060,12 +1160,15 @@ export class MonitorService {
         this.noteError(rt, `文件长时间写不完，已放弃：${abs}`);
         return 'failed';
       }
+      const hashStart = Date.now();
       const hash = await this.hashWithRetry(abs);
       if (!hash) {
         rt.failedCount++;
         this.noteError(rt, `读不到文件内容：${abs}`);
         return 'failed';
       }
+      // 顺带量一下这块盘：慢盘会让后面的稳定性采样放宽一档
+      this.noteReadSpeed(stable.size, Date.now() - hashStart);
       /**
        * 第二道闸：算哈希前后各留一份 stat。两次不一致说明「读的时候文件还在写」，
        * 这一份哈希作废、重新排队 —— 宁可晚几秒，也不要把半截文件的哈希写进库
@@ -1209,7 +1312,11 @@ export class MonitorService {
    * 到 `STABLE_TIMEOUT` 还没稳定就放弃并记错误，不无限重试。
    */
   private async waitStable(abs: string): Promise<{ size: number; mtimeMs: number } | 'gone' | 'timeout'> {
-    const tracker = new StabilityTracker({ samples: STABLE_SAMPLES, intervalMs: SAMPLE_INTERVAL, timeoutMs: STABLE_TIMEOUT });
+    /**
+     * 采样计划要等看到文件大小才能定，所以 tracker 在第一次 stat 之后才建。
+     * 间隔不再是 300ms 常数：小文件 120ms、大文件 300ms，慢盘再放宽（见 stabilityPlan）。
+     */
+    let tracker: StabilityTracker | null = null;
     while (!this.stopped) {
       let st: fs.Stats;
       try {
@@ -1218,12 +1325,31 @@ export class MonitorService {
         return 'gone';
       }
       if (!st.isFile()) return 'gone';
+      if (!tracker) {
+        tracker = new StabilityTracker(stabilityPlan({ sizeBytes: st.size, slowMedia: this.slowMedia() }));
+      }
       const verdict = tracker.feed({ size: st.size, mtimeMs: st.mtimeMs });
       if (verdict === STABILITY.STABLE) return { size: st.size, mtimeMs: st.mtimeMs };
       if (verdict === STABILITY.TIMEOUT) return 'timeout';
       await sleep(tracker.intervalMs);
     }
     return 'gone';
+  }
+
+  /**
+   * 记一次实测读速（哈希那一段的字节数 / 毫秒）。
+   * 太短的样本不要：一次命中 page cache 的 0ms 读取会把均值拉到天上，
+   * 于是「慢盘」永远判不出来。
+   */
+  private noteReadSpeed(bytes: number, ms: number): void {
+    if (!bytes || ms < 30) return;
+    const bps = (bytes * 1000) / ms;
+    this.readBps = this.readBps ? this.readBps * 0.7 + bps * 0.3 : bps;
+  }
+
+  /** 这块盘算不算慢（多半是 HDD）。未知一律当正常，不要凭空放大等待 */
+  private slowMedia(): boolean {
+    return mediaClass(this.readBps) === 'slow';
   }
 
   /** 被别的程序占着读不了是常态（播放器、杀 soft、索引服务）。重试三次再认输 */

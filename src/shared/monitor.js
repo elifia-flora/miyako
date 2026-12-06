@@ -402,6 +402,47 @@ export class StabilityTracker {
   }
 }
 
+/* ---------------- 自适应节流 ---------------- */
+
+/**
+ * 采样计划：这个文件该多久采一次、最多等多久。
+ *
+ * 为什么不能是常数（2026-12-06 实测）：
+ *   - 固定「3 次 × 300ms」时，每个目录是**串行**等文件的，吞吐被钉在 1.5 文件/秒；
+ *     SSD 上盘基本空闲，一个 2MB 的 mp3 也要干等 600ms —— 快盘的优势全被节流吃掉；
+ *   - 反过来，80MB 的无损只给 600ms 又不够，复制到一半就可能被判「写完了」。
+ *
+ * 所以按体积给间隔：小文件缩短，大文件放宽；慢盘（多半是 HDD）再整体乘 2 ——
+ * 那里瓶颈是寻道，采样密一点只会让磁头更抖。判据仍是「连续三次读数一致」，
+ * 一条都没变（RULES §43 那条「不靠固定延迟」还在）。
+ *
+ * @param {{ sizeBytes?: number, slowMedia?: boolean }} opts
+ * @returns {{ samples: number, intervalMs: number, timeoutMs: number }}
+ */
+export function stabilityPlan(opts = {}) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const mb = Math.max(0, Number(o.sizeBytes) || 0) / 1048576;
+  let intervalMs = mb < 4 ? 120 : mb < 32 ? 200 : 300;
+  if (o.slowMedia) intervalMs = Math.min(400, Math.round(intervalMs * 2));
+  // 超时按「最坏情况把这个文件读完要多久」估，至少 15s（复制小文件也会有卡顿），最多 120s
+  const timeoutMs = Math.min(120_000, Math.max(15_000, Math.round(mb * (o.slowMedia ? 2000 : 800))));
+  return { samples: 3, intervalMs, timeoutMs };
+}
+
+/**
+ * 从实测读速度给盘分档（哈希吞吐，字节/秒）。
+ *
+ * 分档只用来调采样间隔，**不做任何功能判断** —— 判错最多是慢一点或采样密一点，
+ * 不会漏文件、也不会把没写完的当成写完（那由「三次一致」负责）。
+ */
+export function mediaClass(bytesPerSec) {
+  const mbps = (Number(bytesPerSec) || 0) / 1048576;
+  if (!(mbps > 0)) return 'unknown';
+  if (mbps < 80) return 'slow';
+  if (mbps >= 250) return 'fast';
+  return 'normal';
+}
+
 /* ---------------- 状态推导 ---------------- */
 
 /**
