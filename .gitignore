@@ -94,3 +94,6 @@ dist/
 /docs/PACKAGING.md
 
 .obsidian/workspace.json
+
+# 打包前生成的「发布用数据」（剥过本机路径，别提交）
+build/release-data/

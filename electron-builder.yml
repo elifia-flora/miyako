@@ -47,13 +47,17 @@ files:
   - '!node_modules/better-sqlite3/build/**'
 
 extraResources:
-  - from: data/vocab
+  # 这三个目录**不是**直接取本机的 data/，而是由 tools/prepare-release-data.cjs
+  # 生成的「发布用副本」：
+  # - 只取 `git ls-files` 里登记过的曲目档案（本机未提交的私人作品不会进包）；
+  # - 剥掉 `timeline.audioPath` 与任何 `monitor` 路径 —— 那是「这台机器上音频/监控目录在哪」，
+  #   随包发给别人既没用，又可能在他们机器上**命中同路径**，让人家的 seed 去读无关文件。
+  # 生成动作挂在 beforePack（见文件末尾），所以 `npm run dist:*` 和 CI 都绕不过去。
+  - from: build/release-data/vocab
     to: data/vocab
-  - from: data/views
+  - from: build/release-data/views
     to: data/views
-  # 曲库：随包发布的是仓库里那 27 条（data/tracks/*.json），
-  # **.archive/ 里的归档条目一律不带**（那是被删掉的东西）。
-  - from: data/tracks
+  - from: build/release-data/tracks
     to: data/tracks
     filter:
       - '**/*.json'
@@ -129,3 +133,8 @@ linux:
       arch: [x64]
   category: Audio
   artifactName: ${productName}-${version}-${arch}.${ext}
+
+# 打任何平台之前先生成 build/release-data（剥路径 + 只取仓库里登记过的档案）。
+# 放在钩子里而不是某个 npm script 里：本地 dist:*、CI 的 electron-builder，
+# 以及以后任何新加的打包入口都会经过这里。
+beforePack: tools/prepare-release-data.cjs
