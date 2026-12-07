@@ -190,12 +190,20 @@ test('没有标签的 mp3：返回空的 groups，不抛错也不瞎猜', () => 
 
 /* ---------------- FLAC / Vorbis comment ---------------- */
 
-function flacWithComments(pairs) {
+/**
+ * 造一个带 VORBIS_COMMENT 的 FLAC。
+ *
+ * **必须带 vendor**：真实文件里这一块是 `[vendor_length][vendor][count][条目…]`，
+ * 早先的样例省掉了 vendor，于是「把 vendor 长度当条目数」的解析 bug 一直没被抓住
+ * （结果所有 FLAC 都读不到标签，导入时只能退回文件名当标题）。
+ */
+function flacWithComments(pairs, vendor = 'reference libFLAC 1.4.3 20230623') {
+  const vendorBytes = utf8(vendor);
   const list = pairs.map(([k, v]) => {
     const line = utf8(`${k}=${v}`);
     return cat(u32le(line.length), line);
   });
-  const comments = cat(u32le(pairs.length), ...list);
+  const comments = cat(u32le(vendorBytes.length), vendorBytes, u32le(pairs.length), ...list);
   // STREAMINFO 34 字节：offset 18 起是 md5，给个非零值才看得出「读到了」
   const md5 = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
   const streaminfo = cat(Uint8Array.from([0]), Uint8Array.from([0, 0, 34]), new Uint8Array(18), md5);
@@ -216,6 +224,38 @@ test('FLAC：VORBIS_COMMENT 是 UTF-8 的 KEY=value', () => {
   assert.equal(tags.standard.album, '彩云追乐');
   assert.equal(tags.standard.date, '2026-11-13');
   assert.ok(tags.groups.some((g) => g.id === 'STREAMINFO'));
+});
+
+test('FLAC：注释块排在 SEEKTABLE / PADDING 之后也能读到', () => {
+  // 真实文件的典型布局：STREAMINFO → SEEKTABLE(2KB) → VORBIS_COMMENT → PADDING
+  const seek = cat(Uint8Array.from([0x03]), Uint8Array.from([0, 0x10, 0]), new Uint8Array(4096));
+  const body = (() => {
+    const vendor = utf8('reference libFLAC 1.3.2 20170101');
+    const line = utf8('TITLE=Darkeater Midir');
+    return cat(u32le(vendor.length), vendor, u32le(1), u32le(line.length), line);
+  })();
+  const comment = cat(
+    Uint8Array.from([0x04]),
+    Uint8Array.from([(body.length >> 16) & 0xff, (body.length >> 8) & 0xff, body.length & 0xff]),
+    body
+  );
+  const pad = cat(Uint8Array.from([0x81]), Uint8Array.from([0, 0x08, 0]), new Uint8Array(2048));
+  const md5 = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+  const streaminfo = cat(Uint8Array.from([0]), Uint8Array.from([0, 0, 34]), new Uint8Array(18), md5);
+  const tags = readAudioTags([cat(asciiBytes('fLaC'), streaminfo, seek, comment, pad)], 'flac');
+  assert.equal(tags.standard.title, 'Darkeater Midir');
+});
+
+test('FLAC：vendor 长度越界时不把后面的块带偏', () => {
+  const body = cat(u32le(999999), utf8('x'), u32le(1), u32le(7), utf8('TITLE=x'));
+  const block = cat(
+    Uint8Array.from([0x84]),
+    Uint8Array.from([(body.length >> 16) & 0xff, (body.length >> 8) & 0xff, body.length & 0xff]),
+    body
+  );
+  const tags = readAudioTags([cat(asciiBytes('fLaC'), block)], 'flac');
+  assert.equal(tags.standard.title, undefined);
+  assert.deepEqual(tags.groups, []);
 });
 
 test('认不出的格式 / 空输入：给空结果，绝不抛异常', () => {

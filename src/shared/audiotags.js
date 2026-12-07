@@ -466,7 +466,28 @@ function readFlacTags(head) {
     const size = (head[p + 1] << 16) | (head[p + 2] << 8) | head[p + 3];
     const body = p + 4;
     if (body + size > head.length) break;
-    if (type === 4) comments.push(...parseComments(head, body, body + size));
+    /**
+     * VORBIS_COMMENT 的正文是 `[vendor_length][vendor][count][条目…]`。
+     *
+     * 以前直接把 `body` 当成「count 的位置」传给 `parseComments` —— 于是把
+     * **vendor 长度**读成了条目数（真实文件里通常是 30~40），再从 vendor 字符串
+     * 的第二个字节开始当条目读，长度必然是天文数字，`p + len > end` 立刻 break。
+     * 结果是：**所有 FLAC 的标签都读不出来**，界面上只剩 STREAMINFO 的 md5，
+     * 导入时也拿不到 TITLE / ARTIST，标题只能退回文件名。
+     *
+     * 样例之所以没抓到这个 bug，是因为测试里造的块也省掉了 vendor —— 假的格式
+     * 对上了假的解析器。现在样例改成真的，见 tests/audiotags.test.mjs。
+     */
+    if (type === 4) {
+      const vendorLen = u32le(head, body);
+      const afterVendor = body + 4 + vendorLen;
+      // vendor 长度不可信（坏文件 / 越界）时整块丢掉，不要让一个字节把后面全带偏
+      if (afterVendor + 4 <= body + size) {
+        const vendor = decodeText(head.subarray(body + 4, afterVendor)).trim();
+        if (vendor) comments.push({ key: 'vendor', value: vendor });
+        comments.push(...parseComments(head, afterVendor, body + size));
+      }
+    }
     else if (type === 6) {
       const pic = head.subarray(body, body + size);
       const mime = ascii(pic, 4, Math.min(40, pic.length)).replace(/\0.*$/, '');
