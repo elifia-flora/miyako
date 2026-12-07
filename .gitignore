@@ -41,6 +41,7 @@ err.log
 data/atlas.db-journal
 data/.seed-index
 data/.json-v4
+data/.roots-migrated
 
 # ---- 公开发布前划的界（2026-11-23）----
 # 第三方素材与作者自己的曲库不进公开仓库：版权归各自权利人 / 属于个人数据。

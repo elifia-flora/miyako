@@ -60,7 +60,9 @@ test('描述引用：反斜杠与大小写都能对上根', () => {
     roots: ROOTS,
     foldCase: true,
   });
-  assert.deepEqual(ref, { kind: 'root', root: 'music', rel: 'gems company - 灰ト祈リ.flac' });
+  // 根的**匹配**折大小写，写下来的**相对路径**保留原始大小写 ——
+  // 折过的 rel 到区分大小写的文件系统上就指不到了。
+  assert.deepEqual(ref, { kind: 'root', root: 'music', rel: 'GEMS COMPANY - 灰ト祈リ.flac' });
 });
 
 test('描述引用：哪个根都不在就退绝对路径，并统一成正斜杠', () => {

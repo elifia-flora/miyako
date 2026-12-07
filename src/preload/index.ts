@@ -3,6 +3,29 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 const invoke = ipcRenderer.invoke.bind(ipcRenderer);
 
 const api = {
+  /**
+   * 平台。渲染层靠它决定路径的**显示形态**（Windows 反斜杠、目录补尾 `\`）。
+   * 存储形式一律是规范化的正斜杠，`shared/paths.js` 只负责“读出来给人看”。
+   */
+  platform: process.platform,
+  /**
+   * 剪贴板。
+   *
+   * 两个都不能用“看起来更顺手”的方案：
+   *   - `navigator.clipboard`：打包后页面是 `file://`，不是安全上下文，直接 undefined；
+   *   - 在 preload 里 `import { clipboard }`：渲染进程开着 sandbox（RENDERER_SANDBOX），
+   *     preload 只能拿到极少数模块，`clipboard` 不在其中（调用会静默失败 —— 实测过，
+   *     `writeText` 不报错但剪贴板是空的）。
+   *
+   * 所以走 IPC。**Electron 44 起 `clipboard` 本身是异步的**（`readText()` 返回 Promise），
+   * 同步通道 `sendSync` 拿不到值 —— 实测会得到 `[object Promise]`。
+   */
+  clipboard: {
+    writeText: (t: string) => invoke('clipboard:write', String(t ?? '')),
+    readText: () => invoke('clipboard:read'),
+  },
+  /** 在系统文件管理器里选中这个文件（路径项右键用） */
+  showItem: (p: string) => invoke('shell:show-item', p),
   meta: () => invoke('app:meta'),
   search: {
     suggest: (input: string) => invoke('search:suggest', input),

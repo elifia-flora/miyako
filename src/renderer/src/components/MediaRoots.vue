@@ -15,6 +15,7 @@
  */
 import { onMounted, ref } from 'vue';
 import { t } from '../i18n';
+import CopyPath from './CopyPath.vue';
 
 const api = (window as any).api;
 
@@ -110,7 +111,7 @@ onMounted(load);
           :disabled="busy"
           @change="rename(r, ($event.target as HTMLInputElement).value)"
         />
-        <span class="root-path" :title="r.path">{{ r.path }}</span>
+        <CopyPath class="root-path" :path="r.path" kind="dir" />
         <button type="button" class="chip root-btn" :disabled="busy" @click="changePath(r)">
           {{ t('prefs.mediaRootChange') }}
         </button>

@@ -5,7 +5,7 @@
  * `i18n.zh-TW.js`（台灣）+ `i18n.zh-HK.patch.js`（香港差异表）合成。
  * 改文案去改台湾那份；只有港式用词不同才往差异表里加一条。
  *
- * 生成出来是**完整**的 1339 条，不是「覆盖层」：
+ * 生成出来是**完整**的 1353 条，不是「覆盖层」：
  * 运行时不做缺键回落，就不会出现港台混排。
  */
 export const ZH_HK = {
@@ -538,6 +538,14 @@ export const ZH_HK = {
   'prefs.tabSearch': '搜尋',
   'prefs.tabEdit': '編輯',
   'prefs.tabPlay': '播放',
+  'textMenu.copy': '複製',
+  'textMenu.cut': '剪下',
+  'textMenu.paste': '貼上',
+  'textMenu.selectAll': '全選',
+  'textMenu.copyPath': '複製路徑',
+  'textMenu.showInFolder': '在檔案總管中顯示',
+  'textMenu.copied': '已複製',
+  'textMenu.copiedAll': '已複製整條路徑',
   'prefs.mediaRoots': '媒體根',
   'prefs.mediaRootsNote': '音訊所在資料夾的「錨點」。落在某個根下的錄音寫成「根 + 相對路徑」，換機器時把根指到新位置，引用一起復活；不在任何根裏的是「僅本機」。',
   'prefs.mediaRootLabel': '名稱',
@@ -1300,6 +1308,12 @@ export const ZH_HK = {
   'import.scanAllRegistered': '掃到的音訊都已經登記過了',
   'import.scanFailed': '掃描失敗：{note}',
   'mon.title': '監控指定路徑的檔案變化',
+  'mon.rootBadge': '媒體根',
+  'mon.rootDead': '根已失效',
+  'mon.rootLocal': '僅本機',
+  'mon.rootHint': '這個目錄下的音訊以「根 + 相對路徑」記錄（根：{path}）。換機器時把根指到新位置，引用會一起復活。',
+  'mon.rootDeadHint': '這個媒體根指向的目錄不存在了。去「選項 → 播放 → 媒體根」重新指定。',
+  'mon.rootLocalHint': '這個目錄沒有被媒體根覆蓋，裏面的音訊只能在本機播放。',
   'mon.desc': '這些目錄裏新出現的音訊會自動登記成作品，不必再手動匯入。',
   'mon.desc2': '檔案被移動時只改路徑，不會多出一件作品；刪掉檔案也不會刪檔案。',
   'mon.pickTitle': '選擇要監控的目錄',

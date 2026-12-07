@@ -84,12 +84,21 @@ export function fileRefOf(absPath, options = {}) {
     roots = /** @type {any[]} */ ([]),
     foldCase = false,
   } = /** @type {{ dataDir?: string, roots?: any[], foldCase?: boolean }} */ (options);
-  const p = monitorPathKey(absPath, { foldCase });
+  /**
+   * `rawKey` 保留大小写，`p` 只用于**匹配**。
+   *
+   * 以前两件事共用同一个折叠后的字符串，于是写进 JSON 的相对路径全变成小写
+   * （`gems company - 灰ト祈リ.flac`）。Windows 上还能找到，换到区分大小写的
+   * 文件系统就指不到了 —— 而“可迁移”正是这个字段存在的唯一理由。
+   * 折叠只该影响“是不是同一个”，不该影响“写下来是什么”。
+   */
+  const rawKey = monitorPathKey(absPath);
+  const p = foldCase ? rawKey.toLowerCase() : rawKey;
   if (!p) return { kind: 'abs', path: String(absPath ?? '') };
 
   const d = monitorPathKey(dataDir, { foldCase });
   if (d && isUnder(p, d)) {
-    const rel = p.slice(d.length).replace(/^\//, '');
+    const rel = rawKey.slice(d.length).replace(/^\//, '');
     if (rel) return { kind: 'inData', rel };
   }
 
@@ -100,7 +109,8 @@ export function fileRefOf(absPath, options = {}) {
     if (!best || rp.length > best.rp.length) best = { root, rp };
   }
   if (best) {
-    const rel = p.slice(best.rp.length).replace(/^\//, '');
+    // 长度取自折叠后的根前缀，切片取原始字符串 —— `toLowerCase` 不改长度
+    const rel = rawKey.slice(best.rp.length).replace(/^\//, '');
     if (rel) return { kind: 'root', root: best.root.id, rel };
   }
 

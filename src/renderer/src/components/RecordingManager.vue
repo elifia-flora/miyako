@@ -12,6 +12,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { formatMsShort } from '@shared/barbeat.js';
 import { t } from '../i18n';
 import { isComposing } from '../ime';
+import { showPath } from '../paths';
 
 /** preload 挂在 window 上的桥。项目里没有全局类型声明，统一这样取（与 App.vue 一致） */
 const api = (window as any).api;
@@ -408,7 +409,12 @@ watch(
             <div class="rm-audio">
               <span class="rm-audio-k">{{ t('rec.primaryFile') }}</span>
               <template v-if="current.filePath">
-                <span class="rm-file" :title="current.filePath">
+                <span
+                  class="rm-file"
+                  :title="current.filePath"
+                  :data-copy="showPath(current.filePath)"
+                  :data-reveal="current.filePath"
+                >
                   {{ fileName(current.filePath) }}
                 </span>
                 <span class="faint tiny">
@@ -438,7 +444,13 @@ watch(
                 <button class="chip tiny" @click="addVariant">+ {{ t('rec.addQuality') }}</button>
               </div>
               <div v-for="v in variants" :key="v.id" class="rm-var">
-                <span class="rm-var-file" :title="v.filePath">{{ fileName(v.filePath) }}</span>
+                <span
+                  class="rm-var-file"
+                  :title="v.filePath"
+                  :data-copy="showPath(v.filePath)"
+                  :data-reveal="v.filePath"
+                  >{{ fileName(v.filePath) }}</span
+                >
                 <span class="faint tiny">
                   {{ v.format ?? '' }}<template v-if="v.durationMs"> · {{ formatMsShort(v.durationMs) }}</template>
                   <template v-if="v.sampleRate"> · {{ Math.round(v.sampleRate / 100) / 10 }} kHz</template>
@@ -694,6 +706,8 @@ watch(
 .rm-audio-k { width: 64px; flex: none; color: var(--text-faint); font-size: 11px; }
 .rm-file {
   font-family: var(--font-mono, monospace);
+  user-select: text;
+  cursor: text;
   font-size: 11px;
   color: var(--accent);
   overflow: hidden;
@@ -732,6 +746,8 @@ watch(
 }
 .rm-var-file {
   font-family: var(--font-mono, monospace);
+  user-select: text;
+  cursor: text;
   font-size: 11px;
   color: var(--accent);
   overflow: hidden;

@@ -18,6 +18,8 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { parseIntervalMin } from '@shared/monitor.js';
 import { t } from '../i18n';
+import CopyPath from './CopyPath.vue';
+import { showDir } from '../paths';
 
 const api = (window as any).api;
 
@@ -232,7 +234,16 @@ onBeforeUnmount(() => offChanged?.());
               <div class="md-main">
                 <span class="md-dot" :class="`tone-${d.tone}`" />
                 <span class="md-status" :class="`tone-${d.tone}`">{{ statusText(d) }}</span>
-                <span class="md-path-text" :title="d.path">{{ d.path }}</span>
+                <CopyPath class="md-path-text" :path="d.path" kind="dir" />
+                <!-- 只读徽标：告诉用户这行目录有没有媒体根。不给开关，见 roots.ts 的说明 -->
+                <span
+                  v-if="d.root"
+                  class="md-root"
+                  :class="{ dead: !d.root.exists }"
+                  :title="d.root.exists ? t('mon.rootHint', { path: showDir(d.root.path) }) : t('mon.rootDeadHint')"
+                  >{{ d.root.exists ? t('mon.rootBadge') : t('mon.rootDead') }}</span
+                >
+                <span v-else class="md-root dead" :title="t('mon.rootLocalHint')">{{ t('mon.rootLocal') }}</span>
                 <span class="md-acts">
                   <button class="chip" :disabled="busy" @click="toggle(d)">
                     {{ d.enabled ? t('mon.pause') : t('mon.resume') }}
@@ -282,7 +293,7 @@ onBeforeUnmount(() => offChanged?.());
               <p class="faint tiny md-dups-explain">{{ t('mon.dupExplain') }}</p>
               <div v-for="dup in snap.duplicates" :key="dup.key" class="md-dup">
                 <div class="md-dup-main">
-                  <span class="md-dup-path" :title="dup.path">{{ dup.path }}</span>
+                  <CopyPath class="md-dup-path" :path="dup.path" kind="file" />
                   <span class="md-dup-of">{{ t('mon.dupOf', { title: dup.existingTitle }) }}</span>
                 </div>
                 <!-- 它刚被建成哪件作品：四条动作都是「对这份登记」下手，得先让人看见它叫什么 -->
@@ -461,6 +472,24 @@ onBeforeUnmount(() => offChanged?.());
   min-width: 5.6em;
   font-size: 11.5px;
   font-weight: 500;
+}
+/* 媒体根徽标：正常是中性色，失效/仅本机用警告色。只读，不接受点击 */
+.md-root {
+  flex: none;
+  padding: 0 5px;
+  height: 15px;
+  line-height: 15px;
+  font-size: calc(9.5px * var(--pf, 1));
+  color: var(--accent);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  white-space: nowrap;
+  user-select: none;
+}
+.md-root.dead {
+  color: var(--warn);
+  border-color: var(--warn);
 }
 .md-path-text {
   flex: 1;

@@ -198,6 +198,26 @@
   若音频不在任何根下，就把它所在的**目录**加进 `libraryRoots`（同目录只建一次，id 由路径散列，
   上限 100 条；超了保持 `abs`）。批量导入（seed）**不**建根 —— 上万份档案会瞬间把 config 撑满，
   而且用户没机会确认。
+- **路径的存储形式与显示形式必须分开**（2026-12-08，`shared/paths.js`）：存储一律是
+  `monitorPathKey` 的规范形式（正斜杠、无尾斜杠）；显示才按平台转 —— Windows 反斜杠、
+  目录末尾补 `\`（和文件区分开）、URL 原样。**永远不要把 `displayPath` 的结果写回库或配置**：
+  判重、拼接、`resolve` 会各自看到不同的字符串。渲染层统一从 `renderer/src/paths.ts` 走。
+- **`fileRefOf` 计算 `rel` 用未折叠的路径**（2026-12-08）：大小写折叠只用于判断
+  “是不是同一个根”，写进 JSON 的相对路径要保留原始大小写。折叠后的 `rel` 在 Windows 上
+  能跑，换到区分大小写的文件系统就指不到 —— 而“可迁移”是这个字段存在的唯一理由。
+- **监控目录静默建根**（2026-12-08）：`monitor.dirs` 就是用户声明“音乐在哪”，添加时自动
+  变成媒体根，**不给开关**（见 `shared/roots.js` 的 `rootsWithMonitorDirs`）。理由：一个目录
+  当根没有坏处，而“忘了勾”的代价是半年后换机器发现整库路径全废。手动绑定 / 拖放导入 /
+  监控导入 / 文件夹导入四条路径都必须建根，否则新数据又退回 `abs`。
+- **存量 `abs` 由一次性迁移归拢**（`main/roots-migrate.ts`，标记 `data/.roots-migrated`）：
+  以库里**实际存在的路径**为准（不只 `monitor.dirs` —— 拖放、文件夹导入的也都是 `abs`）；
+  目录过多时聚簇到共同祖先，但不越过盘符根（`C://` 当根等于没根）；只建“至少一个文件存在”的
+  目录，失效路径保持 `abs` 让用户重指。**配置可能领先于 JSON**（根逐个加、档案没重写），
+  所以重写范围是“能落进**任何一个**根的作品”，不只是新根。
+- **剪贴板走 IPC，不在 preload 直连**（2026-12-08）：渲染进程开着 sandbox，preload 拿不到
+  `clipboard` 模块（调用不报错但剪贴板是空的）；而 Electron 44 起 `clipboard` **本身是异步的**
+  （`readText()` 返回 Promise，不 await 会得到 `[object Promise]`）。可靠写法只有
+  主进程 `ipcMain.handle` + 渲染层 `await invoke`。
 - **「未标注」是真实状态**（决定 56）：`analysis.tempo_value` / `meter_num/den` 可以为 NULL，
   新建作品、缺字段的 JSON 导入都**不补假默认**，JSON 里写 `meter: null` / `bpm: null`。
   4/4 · 120 只是 GridEditor / TransportBar / barbeat 在没有 marker 时的**渲染兜底**，

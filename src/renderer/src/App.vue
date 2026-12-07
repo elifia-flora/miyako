@@ -40,6 +40,8 @@ import { onFactoryPrefsEvent, syncFactorySnapshot } from './factorySync';
 import RecordingManager from './components/RecordingManager.vue';
 import MonitorDirs from './components/MonitorDirs.vue';
 import MediaRoots from './components/MediaRoots.vue';
+import TextContextMenu from './components/TextContextMenu.vue';
+import { showPath } from './paths';
 import AudioMetaDialog from './components/AudioMetaDialog.vue';
 import MetaApplyDialog from './components/MetaApplyDialog.vue';
 import { computeStartBars, formatMs, formatMsShort, tickToBarBeatSub, tickToMs } from '@shared/barbeat.js';
@@ -536,6 +538,27 @@ function recMenuMeta() {
   const m = recMenu.value;
   closeRecMenu();
   if (m) openMeta(m.row.id, m.rec?.id ?? null, shownTitleOf(m.row));
+}
+
+/**
+ * 录音行右键：复制这条音频的完整路径。
+ *
+ * 菜单里显示的是**文件名**（树里空间不够，全路径会挤掉时长），
+ * 但用户要复制的往往是整条路径 —— 拿去 Everything / 资源管理器搜。
+ * 显示形态走 showPath：Windows 上是反斜杠。
+ */
+function recMenuCopyPath() {
+  const p = recMenu.value?.rec?.filePath as string | undefined;
+  closeRecMenu();
+  if (!p) return;
+  api.clipboard?.writeText?.(showPath(p));
+}
+
+function recMenuReveal() {
+  const p = recMenu.value?.rec?.filePath as string | undefined;
+  closeRecMenu();
+  if (!p) return;
+  api.showItem?.(p);
 }
 
 /** 侧栏四块的展开 / 收起（默认全展开，状态记在本地） */const sideCollapsed = ref<Record<string, boolean>>(readSideCollapsed());
@@ -6807,6 +6830,11 @@ onBeforeUnmount(() => {
       @contextmenu.prevent
     >
       <button class="ctx-item" @click="recMenuMeta()">{{ t('recCtx.meta') }}</button>
+      <template v-if="recMenu.rec?.filePath">
+        <div class="ctx-sep" />
+        <button class="ctx-item" @click="recMenuCopyPath()">{{ t('textMenu.copyPath') }}</button>
+        <button class="ctx-item" @click="recMenuReveal()">{{ t('textMenu.showInFolder') }}</button>
+      </template>
     </div>
 
     <!-- 音频元数据：只读看文件里写了什么；「填入档案」会先弹确认窗口再写 -->
@@ -7933,6 +7961,8 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </div>
+
+  <TextContextMenu />
 
   <!-- ⓘ 的说明气泡：挂在 body 上，`.detail` 的 overflow 与左侧树的层叠都管不到它。
        位置由 openMeterTip 现算（fixed），开合由 v-if 控制 —— 没有过渡，悬停立刻出现。
