@@ -176,7 +176,18 @@
   读：主录音 → 试听版本 → 退 `analysis.audio_offset_ms`。
 - 删曲目必须**同时软删 analysis**（查询按 `deleted_at IS NULL`）。
 - **JSON 是源**：每次写库都要镜像回 `data/tracks/<曲名>.json`（`syncTrackJson`/`syncByAnalysis`），
-  新增写入口必须顺手加 —— 漏掉不报错。`uuid` = `track.id`；**录音层不进 JSON**。
+  新增写入口必须顺手加 —— 漏掉不报错。`uuid` = `track.id`。
+- **录音层进 JSON**（schema v4，2026-12-07 改）：早先「录音层不进 JSON」让录音只活在 SQLite，
+  删库 / 换机器就只剩一条 —— 与「JSON 是源、SQLite 可重建」直接冲突。现在每个版本整份写在
+  `recordings[]` 里（`id` / `seqOrder` / `isDefault` / 元信息 / `file` 引用），
+  seed 在库里没有录音时按它重建。**写入口**：`recording.ts` 的 `normalizeOrder()` 与
+  `setRecordingOffset()` 通过 `setRecordingChangeHook` 通知 `syncTrackJson`；
+  新增录音写入口必须走到这两处之一，否则「界面改了、JSON 没改」，下次重建回到旧清单。
+- **音频文件用引用，不写死绝对路径**（`shared/recording-ref.js`）：三种形态
+  `root`（媒体根 id + 相对路径，可移植）/ `inData`（`data/` 内的收录副本）/
+  `abs`（哪个根都不在时的兜底，界面标「仅本机」）。解析顺序由 `resolveFileRef` 决定；
+  换机器后重设 `libraryRoots` 就能让所有相对引用一起复活。**不要在 `file` 里存绝对路径以外的隐藏事实**
+  （比如「按文件名去别处找一份」），指不到就报缺失。
 - **「未标注」是真实状态**（决定 56）：`analysis.tempo_value` / `meter_num/den` 可以为 NULL，
   新建作品、缺字段的 JSON 导入都**不补假默认**，JSON 里写 `meter: null` / `bpm: null`。
   4/4 · 120 只是 GridEditor / TransportBar / barbeat 在没有 marker 时的**渲染兜底**，

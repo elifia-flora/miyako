@@ -705,6 +705,21 @@ export interface MonitorConfig {
   dirs: MonitorDirConfig[];
 }
 
+/**
+ * 媒体根：录音版本「相对路径」的基准目录。
+ *
+ * 音频散落在多个盘时，每个根配一次；JSON 里存 `{ kind: 'root', root: id, rel }`，
+ * 换机器后把根指到新位置，所有引用一起复活（见 shared/recording-ref.js）。
+ */
+export interface LibraryRoot {
+  /** 稳定 id，JSON 引用只认它；改路径不影响引用 */
+  id: string;
+  /** 界面上给人看的名字，可空 */
+  label: string;
+  /** 绝对路径 */
+  path: string;
+}
+
 /** 监控目录的一个对外状态。绿=监控中；橙=暂停/等待/扫描中；红=目录没了/没权限/失败 */
 export type MonitorStatus = 'watching' | 'paused' | 'waiting' | 'scanning' | 'missing' | 'denied' | 'failed';
 
@@ -785,6 +800,8 @@ export interface AppConfig {
   scrollbar: ScrollbarConfig;
   /** 被监控的目录。文件里没有这一段就是空表 */
   monitor: MonitorConfig;
+  /** 媒体根：录音版本相对路径的基准。文件里没有这一段就是空表（全部退绝对路径） */
+  libraryRoots: LibraryRoot[];
 }
 
 export interface AppConfigSnapshot extends AppConfig {
@@ -806,6 +823,8 @@ export interface AppConfigPatch {
    * 界面每次交上来的是完整清单。
    */
   monitor?: MonitorConfig;
+  /** 整段替换，理由同上：少一个根就是用户要删它 */
+  libraryRoots?: LibraryRoot[];
 }
 
 export interface Api {

@@ -27,6 +27,7 @@ import {
   trackIdOfEvent,
   trackIdOfRecording,
   writeTrackJson,
+  setLibraryRootsProvider,
 } from './import/trackjson';
 import * as tracks from './ipc/tracks';
 import * as tagsIpc from './ipc/tags';
@@ -395,6 +396,13 @@ function buildMeta(): AppMeta {
 
 function boot() {
   dataDir = resolveDataDir();
+  /**
+   * 配置要在 seed 之前读：seed 从 JSON 重建录音层时要拿 `libraryRoots` 解析相对引用，
+   * 晚一步就会把「根 + 相对路径」当成指不到，八个版本全变缺失。
+   * registerIpc 里那句 `new ConfigStore(...)` 会复用这一份，不会读两遍。
+   */
+  if (!configStore) configStore = new ConfigStore(app.getPath('userData'));
+  setLibraryRootsProvider(() => configStore?.snapshot().libraryRoots ?? []);
   // 素材目录（歌词 .lrc 与示例封面）：开发时就在仓库根，打包后跟着资源走
   assetsDir = path.join(app.getAppPath(), 'assets');
   handle = openDb();
@@ -1312,7 +1320,7 @@ function registerIpc() {
    * 启动配置：外置 JSON，位置与 workspaces.json 同一层。
    * 文件不存在会立刻生成默认值 —— 用户不打开选项也能直接手改。
    */
-  configStore = new ConfigStore(app.getPath('userData'));
+  if (!configStore) configStore = new ConfigStore(app.getPath('userData'));
   const cfg0 = configStore.snapshot();
   console.log(`[config] ${cfg0.path}${cfg0.fresh ? '（已生成默认配置）' : ''}`);
   if (cfg0.safeMode) console.log('[config] 安全模式：跳过插件加载与自动子窗口');
@@ -1346,6 +1354,35 @@ function registerIpc() {
   };
   const syncByAnalysis = (analysisId?: string | null) =>
     syncTrackJson(analysisId ? trackIdOfAnalysis(handle.db, analysisId) : null);
+
+  /**
+   * 录音层的每个写入口都经 `normalizeOrder()` / `setRecordingOffset()` 通知这里，
+   * 保证「界面改完 → JSON 里马上有」。漏了不会报错，但下次重建就回到旧清单。
+   */
+  recordingIpc.setRecordingChangeHook(syncTrackJson);
+
+  /**
+   * schema v4 迁移（每台机器一次）：把库里已有的录音清单写进各自的 JSON。
+   *
+   * 不写这一步的话，老档案的 JSON 永远停在 v3 —— 删库重建时只能靠 `timeline.audioPath`
+   * 补一条，「多版本」就还在库里、不在源里。只处理「真有过录音」的作品：
+   * 全库 1 万首时逐份写会把首次启动拖成十几秒，而没录音的作品本来就没有可写的清单。
+   * 标记文件放在 data/ 下（不是 tracks/），seed 不会把它当档案读。
+   */
+  const v4Marker = path.join(dataDir, '.json-v4');
+  if (!fs.existsSync(v4Marker)) {
+    const ids = handle.db
+      .prepare(`SELECT DISTINCT track_id AS id FROM recording WHERE deleted_at IS NULL`)
+      .all() as { id: string }[];
+    for (const row of ids) syncTrackJson(row.id);
+    try {
+      fs.writeFileSync(v4Marker, JSON.stringify({ schemaVersion: 4, at: Date.now() }) + '\n');
+    } catch (err) {
+      // 写不了标记就下次再迁一次，不拦启动
+      console.warn('[json] 无法写入迁移标记：', err);
+    }
+    console.log(`[json] schema v4 迁移：${ids.length} 份档案写回录音清单`);
+  }
 
   /**
    * 监控目录。

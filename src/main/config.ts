@@ -12,12 +12,13 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AppConfig, AppConfigPatch, AppConfigSnapshot, LayoutPatch } from '../shared/types';
+import type { AppConfig, AppConfigPatch, AppConfigSnapshot, LayoutPatch, LibraryRoot } from '../shared/types';
 // 归一与深合并是纯函数，放在 shared 下：`node --test` 能直接测（主进程的 TS 不行）
 import { emptyLayout, mergeLayout, normalizeLayout } from '../shared/layout.js';
 import { defaultScrollbar, normalizeScrollbar } from '../shared/scrollbar.js';
 import { FACTORY_DEFAULTS } from '../shared/factory-defaults.js';
 import { foldCaseFor, normalizeMonitorConfig } from '../shared/monitor.js';
+import { normalizeLibraryRoots } from '../shared/recording-ref.js';
 export { normalizeLayout };
 
 const DEFAULTS: AppConfig = {
@@ -27,6 +28,7 @@ const DEFAULTS: AppConfig = {
   layout: emptyLayout(),
   scrollbar: defaultScrollbar(),
   monitor: { dirs: [] },
+  libraryRoots: [],
 };
 
 /**
@@ -53,6 +55,7 @@ export class ConfigStore {
     startup: { ...DEFAULTS.startup },
     scrollbar: { ...DEFAULTS.scrollbar },
     monitor: { dirs: [] },
+    libraryRoots: [],
   };
   /** 原文件里本程序不认识的键：界面改选项时原样带回去，不悄悄删掉 */
   private raw: Record<string, any> = {};
@@ -107,6 +110,13 @@ export class ConfigStore {
     if (plainObject(patch?.monitor) || Array.isArray((patch as any)?.monitor)) {
       this.config.monitor = { dirs: normalizeMonitorConfig(patch!.monitor, { foldCase: FOLD_CASE }).dirs };
     }
+    /**
+     * 媒体根同样整段替换：少一个根就是用户要删它。归一器顺手丢掉
+     * 空 id / 空路径 / 重复路径的条目，免得 JSON 引用指向一个不存在的根。
+     */
+    if (Array.isArray((patch as any)?.libraryRoots)) {
+      this.config.libraryRoots = normalizeLibraryRoots((patch as any).libraryRoots, { foldCase: FOLD_CASE }).roots;
+    }
     if (!this.write()) {
       // 写盘失败就不装作成功：界面要能告诉用户「这次没存进去」
       this.config = before;
@@ -149,6 +159,10 @@ export class ConfigStore {
       if (monitor.dropped) {
         console.warn(`[config] monitor.dirs 有 ${monitor.dropped} 条不合法或路径重复，已忽略`);
       }
+      const roots = normalizeLibraryRoots(parsed.libraryRoots, { foldCase: FOLD_CASE });
+      if (roots.dropped) {
+        console.warn(`[config] libraryRoots 有 ${roots.dropped} 条不合法或重复，已忽略`);
+      }
       this.config = {
         version: 1,
         safeMode: bool(parsed.safeMode, DEFAULTS.safeMode),
@@ -159,6 +173,7 @@ export class ConfigStore {
         layout: normalizeLayout(parsed.layout),
         scrollbar: normalizeScrollbar(parsed.scrollbar),
         monitor: { dirs: monitor.dirs },
+        libraryRoots: roots.roots,
       };
       this.parseError = null;
     } catch (e: any) {
@@ -190,6 +205,7 @@ export class ConfigStore {
         scrollbar: { ...rawScrollbar, ...this.config.scrollbar },
         // 用户很可能在 config.json 里给 monitor 加了自己的字段：照旧保留，只覆盖 dirs
         monitor: { ...rawMonitor, dirs: this.config.monitor.dirs },
+        libraryRoots: this.config.libraryRoots,
       };
       const tmp = `${this.file}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(out, null, 2) + '\n', 'utf8');

@@ -3,6 +3,9 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { trackFileCandidates } from '../../shared/trackfile.js';
 import { normalizeLang } from '../../shared/lang.js';
+import { fileRefOf } from '../../shared/recording-ref.js';
+import { foldCaseFor } from '../../shared/monitor.js';
+import type { LibraryRoot } from '../../shared/types';
 import { writeFileAtomic } from '../atomic-write.js';
 
 /**
@@ -14,9 +17,10 @@ import { writeFileAtomic } from '../atomic-write.js';
  * 换台机器、删掉 atlas.db、或者只是想看一份能进 git 的档案，就全没了。
  *
  * 三条约定：
- * 1. **只写作品层**。演奏家 / 乐团 / 指挥 / 混音母带 / 发行年属于录音版本
- *    （`recording` 表），不进 JSON —— 同一部作品有 N 个录音，写进去就得先定「哪一个算数」，
- *    而这个信息在 schema v2 里本来就没有位置。
+ * 1. **作品层 + 录音清单都写**。schema v4 起每个录音版本整份进 `recordings`
+ *    （id / 顺序 / 默认标记 / 演奏与制作信息 / `file` 引用）。以前只写主录音的
+ *    `timeline.audioPath`，删库就只剩一条 —— 等于录音层只有 SQLite 一个真相。
+ *    音频**文件本身**不进 JSON，只存引用：根 + 相对路径 / 绝对路径 / data/ 内路径。
  * 2. **uuid 就是库里 `track.id`**。不带它的话，`seed` 只能按标题算哈希 id，
  *    下次启动会为同一首曲子再插一行（标题一样、id 不一样）。老档案没有 uuid，
  *    写回时**认领**同名文件，而不是另建一份。
@@ -66,7 +70,80 @@ function put<T>(value: T): T | null {
 /* 数据库 → 文档                                                       */
 /* ------------------------------------------------------------------ */
 
-export function buildTrackDoc(db: Database.Database, trackId: string): any | null {
+/**
+ * 媒体根由主进程注入（config 里改一次就要跟着换，所以给 getter 而不是值）。
+ * 没注入时退回空表：所有录音路径写成 `kind: 'abs'`，行为和以前一致。
+ */
+let rootsProvider: () => LibraryRoot[] = (): LibraryRoot[] => [];
+export function setLibraryRootsProvider(fn: () => LibraryRoot[]) {
+  rootsProvider = fn;
+}
+
+/** 当前媒体根（seed 还原录音时要拿它解析引用） */
+export function currentLibraryRoots(): LibraryRoot[] {
+  return rootsProvider();
+}
+
+const FOLD = foldCaseFor(process.platform);
+
+/** 只留有值的键：JSON 是给人看/手改的源，不要到处是 `"` 和 0 */
+function compact(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === null || v === undefined || v === '') continue;
+    if (Array.isArray(v) && !v.length) continue;
+    if (typeof v === 'object' && !Array.isArray(v) && v && !Object.keys(v).length) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * 一条录音 → JSON。字段名与库列一一对应，只做 camelCase 与嵌套归拢：
+ * 文件引用进 `file`（可移植），技术参数进 `media`（跟着文件走，不是作品属性）。
+ */
+function recordingToDoc(r: any, dataDir: string): Record<string, unknown> {
+  const file = r.file_path
+    ? fileRefOf(r.file_path, { dataDir, roots: rootsProvider(), foldCase: FOLD })
+    : null;
+  const performers = safeJson(r.performers);
+  const media = compact({
+    durationMs: r.duration_ms ?? undefined,
+    format: r.format ?? undefined,
+    sampleRate: r.sample_rate ?? undefined,
+    channels: r.channels ?? undefined,
+    bits: r.bits ?? undefined,
+  });
+  return compact({
+    id: r.id,
+    parentId: r.parent_id ?? undefined,
+    label: r.label ?? undefined,
+    catalogNo: r.catalog_no ?? undefined,
+    performers: Array.isArray(performers) ? performers : undefined,
+    orchestra: r.orchestra ?? undefined,
+    conductor: r.conductor ?? undefined,
+    soloist: r.soloist ?? undefined,
+    credits: safeJson(r.credits_json),
+    recordingPlace: r.recording_place ?? undefined,
+    recordedYear: r.recorded_year ?? undefined,
+    mixEngineer: r.mix_engineer ?? undefined,
+    masteringEngineer: r.mastering_engineer ?? undefined,
+    releaseYear: r.release_year ?? undefined,
+    note: r.note ?? undefined,
+    link: r.link ?? undefined,
+    /** 非默认就省略：默认只有一个，写 `false` 只会让 diff 变吵 */
+    isDefault: r.is_default === 1 ? true : undefined,
+    seqOrder: r.seq_order ?? 0,
+    audioOffsetMs: r.audio_offset_ms || undefined,
+    file: file ?? undefined,
+    media: Object.keys(media).length ? media : undefined,
+    fileHash: r.file_hash ?? undefined,
+    lyrics: r.lyrics_rel ?? undefined,
+    cover: r.cover_rel ?? undefined,
+  });
+}
+
+export function buildTrackDoc(db: Database.Database, trackId: string, dataDir = ''): any | null {
   const t = db.prepare(`SELECT * FROM track WHERE id = ? AND deleted_at IS NULL`).get(trackId) as any;
   if (!t) return null;
 
@@ -118,17 +195,20 @@ export function buildTrackDoc(db: Database.Database, trackId: string): any | nul
   const meterNum = a?.meter_num ?? null;
   const meterDen = a?.meter_den ?? null;
 
-  /** 原点偏移逐版本存；JSON 只有一个位置，取主录音那一份（与 getTrack 同口径） */
-  const defaultRec = db
-    .prepare(
-      `SELECT audio_offset_ms FROM recording
-        WHERE track_id = ? AND deleted_at IS NULL AND is_default = 1 LIMIT 1`
-    )
-    .get(trackId) as any;
+  /**
+   * 录音版本整份进 JSON（schema v4）。以前只写主录音的 audioPath，于是删库就只剩一条
+   * ——「JSON 是源、SQLite 是缓存」对录音层不成立。现在每个版本都带 id / 顺序 / 默认标记 /
+   * 元信息与 `file` 引用，seed 能从 JSON 原样重建。
+   */
+  const recRows = db
+    .prepare(`SELECT * FROM recording WHERE track_id = ? AND deleted_at IS NULL ORDER BY seq_order, seq`)
+    .all(trackId) as any[];
+  /** 原点偏移逐版本存；JSON 的这个位置仍取主录音（老版本读它，新版本读 recordings） */
+  const defaultRec = recRows.find((r) => r.is_default === 1) ?? recRows[0] ?? null;
   const offsetMs = defaultRec?.audio_offset_ms ?? a?.audio_offset_ms ?? 0;
 
   const doc = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     /** = track.id。seed 优先用它，保证「同一首」不会因为改名而变成两条 */
     uuid: t.id,
     /** 乐章子项指向母作品；独立作品 / 母作品自身为 null（纯加法，老档案无此键即 null） */
@@ -207,6 +287,7 @@ export function buildTrackDoc(db: Database.Database, trackId: string): any | nul
         note: m.note ?? null,
       })),
     },
+    recordings: recRows.map((r) => recordingToDoc(r, dataDir)),
     events: events.map((e) => ({
       lane: e.lane,
       tick: e.tick,
@@ -349,7 +430,7 @@ export interface WriteResult {
  * 返回 null 表示这首曲目不存在（已删 / id 不对）。
  */
 export function writeTrackJson(ctx: JsonCtx, trackId: string): WriteResult | null {
-  const doc = buildTrackDoc(ctx.db, trackId);
+  const doc = buildTrackDoc(ctx.db, trackId, ctx.dataDir);
   if (!doc) return null;
 
   const dir = tracksDir(ctx.dataDir);

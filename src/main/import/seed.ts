@@ -10,13 +10,16 @@ import { ensureRecordingForTrack } from '../ipc/recording';
 import { parsedFor } from '../ipc/analysis';
 import { analysisIdFor, newTrackId } from '../db/ids';
 import { writeFileAtomic } from '../atomic-write.js';
-import { primeFileIndex } from './trackjson';
+import { currentLibraryRoots, primeFileIndex } from './trackjson';
+import { refreshRecordingPaths, restoreRecordingsFromJson } from './recording-restore';
 
 export interface SeedResult {
   imported: string[];
   skipped: string[];
   /** 同标题撞车、被换了新 id 并写回的档案（文件名） */
   healed: string[];
+  /** 本次从 JSON 的 recordings 整份重建了录音层的作品数（删库 / 换机器后第一次启动） */
+  restored: number;
 }
 
 /**
@@ -104,7 +107,7 @@ type SeedEntry = {
  */
 export function seedFromTracks(db: Database.Database, dataDir: string, vocab: VocabSet, force = false): SeedResult {
   const dir = path.join(dataDir, 'tracks');
-  const result: SeedResult = { imported: [], skipped: [], healed: [] };
+  const result: SeedResult = { imported: [], skipped: [], healed: [], restored: 0 };
   if (!fs.existsSync(dir)) return result;
 
   /** 档案格式问题（写了已经被删掉的字段、段落缺 tick…）：不拦导入，但启动时要看得见 */
@@ -119,7 +122,8 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
    */
   const known = new Set((db.prepare(`SELECT id FROM track`).all() as any[]).map((r) => r.id));
 
-  const cache = readSeedCache(dir);
+  // 空库（被删过）时索引不可信：它只记文件的 mtime/size，不知道库里有没有录音
+  const cache = known.size ? readSeedCache(dir) : null;
   const fresh: Record<string, CacheRow> = {};
   const entries: SeedEntry[] = [];
   let dirty = !cache || cache.size !== files.length;
@@ -259,6 +263,22 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
      */
     const audioPath = entry.audioPath;
     const syncAudio = () => {
+      /**
+       * schema v4：录音版本整份在 JSON 里。
+       * - 库里一条都没有（删库 / 换机器）→ 按 JSON 重建，id、顺序、默认标记都保留；
+       * - 库里已有 → 只把「重设媒体根后确实存在」的路径刷新回去，不覆盖用户的编辑。
+       */
+      const list = Array.isArray((doc as any).recordings) ? (doc as any).recordings : [];
+      if (list.length) {
+        const restCtx = { db, dataDir, roots: currentLibraryRoots() };
+        if (restoreRecordingsFromJson(restCtx, trackId, list, audioPath)) {
+          result.restored += 1;
+          return;
+        }
+        refreshRecordingPaths(restCtx, trackId, list);
+        return;
+      }
+      // 老档案（没有 recordings）：仍然只认 timeline.audioPath
       if (!audioPath || !fs.existsSync(audioPath)) return;
       const cur = curAudio.get(trackId) as any;
       if (cur?.file_path === audioPath) return;

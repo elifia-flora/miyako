@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "uuid": "trk-ei7owj",
   "parentId": null,
   "title": {
@@ -89,7 +89,7 @@
   ],
   "timeline": {
     "ppq": 480,
-    "audioOffsetMs": -1870,
+    "audioOffsetMs": -1880,
     "audioPath": "C:/Users/Administrator/WorkBuddy/dev/music-atlas/assets/夜莺唱片 - The deepest nightmare of Sibyl（希贝尔最深的梦魇）.flac",
     "sections": [
       {
@@ -122,6 +122,87 @@
       }
     ]
   },
+  "recordings": [
+    {
+      "id": "rec-oh2m7jqm801i",
+      "parentId": "rec-mwdzcgzk-k44z8hs7bw",
+      "mixEngineer": "lbg",
+      "seqOrder": 0,
+      "audioOffsetMs": -1880,
+      "file": {
+        "kind": "abs",
+        "path": "C:/Users/Administrator/WorkBuddy/dev/music-atlas/assets/夜莺唱片 - The deepest nightmare of Sibyl（希贝尔最深的梦魇）.flac"
+      },
+      "media": {
+        "durationMs": 95156,
+        "format": "flac",
+        "sampleRate": 48000,
+        "channels": 2,
+        "bits": 16
+      }
+    },
+    {
+      "id": "rec-mwdzcgzk-k44z8hs7bw",
+      "isDefault": true,
+      "seqOrder": 1,
+      "audioOffsetMs": -1880,
+      "file": {
+        "kind": "abs",
+        "path": "C:/Users/Administrator/WorkBuddy/dev/music-atlas/assets/夜莺唱片 - The deepest nightmare of Sibyl（希贝尔最深的梦魇）.flac"
+      },
+      "media": {
+        "durationMs": 95156,
+        "format": "flac",
+        "sampleRate": 48000,
+        "channels": 2,
+        "bits": 16
+      }
+    },
+    {
+      "id": "rec-mwgezbrz-64sx4f1kmj",
+      "parentId": "rec-mwdzcgzk-k44z8hs7bw",
+      "seqOrder": 1,
+      "file": {
+        "kind": "abs",
+        "path": "H:/Music/夜莺唱片/爆裂魔女原声集 Burst Witch Original Soundtrack I/夜莺唱片 - The deepest nightmare of Sibyl（希贝尔最深的梦魇）.mp3"
+      },
+      "media": {
+        "durationMs": 0,
+        "format": "mp3",
+        "sampleRate": 0,
+        "channels": 0,
+        "bits": 0
+      }
+    },
+    {
+      "id": "rec-bind-thedeepestnightmareofsib-ringtonecalleemp3",
+      "label": "铃声素材 · 来电",
+      "seqOrder": 2,
+      "audioOffsetMs": -33,
+      "file": {
+        "kind": "abs",
+        "path": "C:/Users/Administrator/WorkBuddy/dev/music-atlas/assets/ringtone-callee.mp3"
+      },
+      "media": {
+        "durationMs": 29520,
+        "format": "mp3",
+        "sampleRate": 8000,
+        "channels": 1,
+        "bits": 0
+      }
+    },
+    {
+      "id": "rec-mwhiy2n2-w7z6xmhkor",
+      "link": "https://music.163.com/song?id=1888597145&uct2=U2FsdGVkX1/RYQNAGk51OLqs/Qt4XZ881bjFU+sS724=",
+      "seqOrder": 3,
+      "media": {
+        "durationMs": 0,
+        "sampleRate": 0,
+        "channels": 0,
+        "bits": 0
+      }
+    }
+  ],
   "events": [
     {
       "lane": "chord",

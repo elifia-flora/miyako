@@ -1,6 +1,7 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "uuid": "trk-zhn8qv",
+  "parentId": null,
   "title": {
     "original": "虚构测试数据 · 定音鼓的滚奏",
     "lang": "zh",
@@ -15,10 +16,17 @@
     "bpm": 132,
     "tempoUnit": "BPM (quarter note as a beat)",
     "tempoChange": false,
-    "description": "虚构数据：打击乐组从滚奏推进到全奏，测试打击技法与减值。"
+    "description": "虚构数据：打击乐组从滚奏推进到全奏，测试打击技法与减值。",
+    "formNumber": null,
+    "opusNumber": null,
+    "subType": null,
+    "tempoTerm": null
   },
   "period": "modern",
   "genre": "Percussion",
+  "progress": null,
+  "compositionType": null,
+  "form": null,
   "album": null,
   "credits": {
     "composer": "虚构作曲",
@@ -46,23 +54,7 @@
     "tam-tam",
     "timpani"
   ],
-  "derivedTags": [
-    {
-      "id": "bass-drum",
-      "parent": "percussion",
-      "name": "Bass Drum"
-    },
-    {
-      "id": "tam-tam",
-      "parent": "percussion",
-      "name": "Tam-tam"
-    },
-    {
-      "id": "timpani",
-      "parent": "percussion",
-      "name": "Timpani"
-    }
-  ],
+  "derivedTags": [],
   "techniques": [
     {
       "id": "diminution",
@@ -100,6 +92,41 @@
       }
     ]
   },
+  "recordings": [
+    {
+      "id": "rec-bind-虚构测试数据定音鼓的滚奏-ringtoneacceptmp3",
+      "label": "铃声素材 · 接听",
+      "isDefault": true,
+      "seqOrder": 0,
+      "file": {
+        "kind": "abs",
+        "path": "C:/Users/Administrator/WorkBuddy/dev/music-atlas/assets/ringtone-accept.mp3"
+      },
+      "media": {
+        "durationMs": 768,
+        "format": "mp3",
+        "sampleRate": 11025,
+        "channels": 1,
+        "bits": 0
+      }
+    },
+    {
+      "id": "rec-bind-虚构测试数据定音鼓的滚奏-ringtonecallermp3",
+      "label": "铃声素材 · 拨出",
+      "seqOrder": 1,
+      "file": {
+        "kind": "abs",
+        "path": "C:/Users/Administrator/WorkBuddy/dev/music-atlas/assets/ringtone-caller.mp3"
+      },
+      "media": {
+        "durationMs": 6567,
+        "format": "mp3",
+        "sampleRate": 11025,
+        "channels": 2,
+        "bits": 0
+      }
+    }
+  ],
   "events": [
     {
       "lane": "degree",
