@@ -31,6 +31,8 @@ const api = {
     pickAudioFiles: () => invoke('dialog:pick-audio'),
     /** 扫出这个目录里库里还没有的音频；recursive 由界面复选框决定 */
     pickAudioFolder: (recursive: boolean) => invoke('dialog:pick-audio-folder', recursive),
+    /** 选一个目录（媒体根）。只回路径，不写配置 */
+    pickDirectory: () => invoke('dialog:pick-directory'),
   },
   /**
    * 监控目录：配置存在 config.json 的 `monitor` 段，运行时状态全在主进程。

@@ -194,6 +194,10 @@
   `abs`（哪个根都不在时的兜底，界面标「仅本机」）。解析顺序由 `resolveFileRef` 决定；
   换机器后重设 `libraryRoots` 就能让所有相对引用一起复活。**不要在 `file` 里存绝对路径以外的隐藏事实**
   （比如「按文件名去别处找一份」），指不到就报缺失。
+- **手动绑定音频会自动建根**（2026-12-07）：`audio:pick` / `audio:setPath` / 录音挑文件时，
+  若音频不在任何根下，就把它所在的**目录**加进 `libraryRoots`（同目录只建一次，id 由路径散列，
+  上限 100 条；超了保持 `abs`）。批量导入（seed）**不**建根 —— 上万份档案会瞬间把 config 撑满，
+  而且用户没机会确认。
 - **「未标注」是真实状态**（决定 56）：`analysis.tempo_value` / `meter_num/den` 可以为 NULL，
   新建作品、缺字段的 JSON 导入都**不补假默认**，JSON 里写 `meter: null` / `bpm: null`。
   4/4 · 120 只是 GridEditor / TransportBar / barbeat 在没有 marker 时的**渲染兜底**，

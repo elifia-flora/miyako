@@ -5,7 +5,7 @@
  * `i18n.zh-TW.js`（台灣）+ `i18n.zh-HK.patch.js`（香港差异表）合成。
  * 改文案去改台湾那份；只有港式用词不同才往差异表里加一条。
  *
- * 生成出来是**完整**的 1330 条，不是「覆盖层」：
+ * 生成出来是**完整**的 1339 条，不是「覆盖层」：
  * 运行时不做缺键回落，就不会出现港台混排。
  */
 export const ZH_HK = {
@@ -538,6 +538,15 @@ export const ZH_HK = {
   'prefs.tabSearch': '搜尋',
   'prefs.tabEdit': '編輯',
   'prefs.tabPlay': '播放',
+  'prefs.mediaRoots': '媒體根',
+  'prefs.mediaRootsNote': '音訊所在資料夾的「錨點」。落在某個根下的錄音寫成「根 + 相對路徑」，換機器時把根指到新位置，引用一起復活；不在任何根裏的是「僅本機」。',
+  'prefs.mediaRootLabel': '名稱',
+  'prefs.mediaRootAdd': '新增媒體根',
+  'prefs.mediaRootChange': '變更',
+  'prefs.mediaRootRemove': '刪除',
+  'prefs.mediaRootEmpty': '還沒有媒體根。新增後，新綁定的音訊會按根寫成相對路徑。',
+  'prefs.mediaRootDupe': '這個資料夾已經在清單裏了',
+  'prefs.mediaRootPickTitle': '選擇媒體根資料夾',
   'prefs.tabWin': '視窗',
   'prefs.scrollbar': '捲軸',
   'prefs.scrollbarNote': '自繪細條，不是系統捲軸。永遠顯示時不用等滑鼠移上去。',

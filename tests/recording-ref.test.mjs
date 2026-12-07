@@ -40,6 +40,8 @@ test('媒体根：大小写不敏感平台把路径折叠后再判重', () => {
   );
   assert.equal(roots.length, 1);
   assert.equal(dropped, 1);
+  // 判重折叠大小写，但存下来的路径要保留用户写的大小写
+  assert.equal(roots[0].path, 'C:/Music');
 });
 
 test('描述引用：data/ 下的音频优先算「收录」，而不是某个根', () => {

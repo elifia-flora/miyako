@@ -29,6 +29,8 @@ import {
   writeTrackJson,
   setLibraryRootsProvider,
 } from './import/trackjson';
+import { fileRefOf } from '../shared/recording-ref.js';
+import { monitorPathKey } from '../shared/monitor.js';
 import * as tracks from './ipc/tracks';
 import * as tagsIpc from './ipc/tags';
 import * as vocabIpc from './ipc/vocab';
@@ -1362,6 +1364,56 @@ function registerIpc() {
   recordingIpc.setRecordingChangeHook(syncTrackJson);
 
   /**
+   * 绑上音频时，自动为它所在的目录建一个媒体根（用户 2026-12-07 的方案）。
+   *
+   * 为什么不是「写绝对路径」：散落的音频逐个绑的时候，用户不会先去设置里配根；
+   * 而一台机器上的音频目录通常是几十个量级，不是上百。所以默认替他把**目录**变成根：
+   * 同一个目录只建一次，之后的音频都落进同一个根，JSON 里就是「根 + 文件名」。
+   *
+   * 只对**手动绑定**生效（选项里的 `pick` / `setPath` / 录音挑文件）。批量导入不建根：
+   * 1 万份档案散在几百个目录时会瞬间把 config 撑满，而且用户没机会确认。
+   * 上限 `MAX_AUTO_ROOTS` 只是保险丝：超了保持 `abs`（仅本机）并记日志，不无限长。
+   */
+  const MAX_AUTO_ROOTS = 100;
+  const rootIdFor = (dir: string): string => {
+    let h = 2166136261;
+    const text = monitorPathKey(dir).toLowerCase();
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `r-${(h >>> 0).toString(36)}`;
+  };
+  /** @returns true = 这次真的新增了一个根（调用方要重新写回 JSON） */
+  const autoRootFor = (filePath: string | null | undefined): boolean => {
+    if (!filePath) return false;
+    const cfg = configStore!.snapshot();
+    const roots = cfg.libraryRoots ?? [];
+    const ref = fileRefOf(filePath, { dataDir, roots, foldCase: process.platform === 'win32' });
+    // 已经在某个根下（或在 data/audio 里）就不用动
+    if (ref.kind !== 'abs') return false;
+    if (roots.length >= MAX_AUTO_ROOTS) {
+      console.warn(`[roots] 媒体根已到上限 ${MAX_AUTO_ROOTS}，${filePath} 保持「仅本机」`);
+      return false;
+    }
+    const dir = path.dirname(String(filePath));
+    const key = monitorPathKey(dir);
+    if (roots.some((r) => monitorPathKey(r.path) === key)) return false;
+    const next = [
+      ...roots,
+      { id: rootIdFor(dir), label: path.basename(dir) || dir, path: dir },
+    ];
+    try {
+      configStore!.update({ libraryRoots: next });
+      return true;
+    } catch (err) {
+      // 配置写不进去（磁盘/权限）：退回绝对路径，不该让一次绑定失败
+      console.warn('[roots] 自动添加媒体根失败：', err);
+      return false;
+    }
+  };
+
+  /**
    * schema v4：迁移 + 自愈。
    *
    * 首次（没有标记）把库里已有的录音清单写进各自 JSON —— 只处理「真有过录音」的作品，
@@ -1528,6 +1580,7 @@ function registerIpc() {
     // 导入器可能直接带着 filePath 建行：顺手补一条录音版本，
     // 否则列表树里看不到可展开的音源（只在真有路径时跑，没有就立刻返回）
     if (typeof patch?.filePath === 'string' && patch.filePath) {
+      autoRootFor(patch.filePath);
       recordingIpc.ensureRecordingForTrack(ctx(), id);
     }
     syncTrackJson(id);
@@ -1579,6 +1632,17 @@ function registerIpc() {
    * 上限 `MAX_FOLDER_IMPORT`：那个预览弹窗是逐行渲染的，几千行会把界面拖死，
    * 截断了就明说「这一批先导这些」，用户再点一次即可。
    */
+  /**
+   * 选一个目录（媒体根用）。只弹框、只回路径，不写任何配置 ——
+   * 写配置仍走 `config:update`，与「监控目录」那种「选完直接加」的语义分开。
+   */
+  ipcMain.handle('dialog:pick-directory', async () => {
+    const res = await dialog.showOpenDialog({
+      title: mt('prefs.mediaRootPickTitle'),
+      properties: ['openDirectory'],
+    });
+    return res.canceled ? null : (res.filePaths[0] ?? null);
+  });
   ipcMain.handle('dialog:pick-audio-folder', async (_e, recursive) => {
     const res = await dialog.showOpenDialog({
       title: mt('import.pickFolderTitle'),
@@ -1730,6 +1794,7 @@ function registerIpc() {
     return r;
   });
   ipcMain.handle('audio:setPath', (_e, trackId, filePath) => {
+    autoRootFor(filePath);
     const r = audioIpc.setAudioPath(ctx(), trackId, filePath);
     recordingIpc.ensureRecordingForTrack(ctx(), trackId);
     bumpProgressIfRaw(handle.db, trackId);
@@ -1757,6 +1822,7 @@ function registerIpc() {
   ipcMain.handle('recording:list', (_e, trackId) => recordingIpc.listRecordings(ctx(), trackId));
   ipcMain.handle('recording:get', (_e, id) => recordingIpc.getRecording(ctx(), id));
   ipcMain.handle('recording:save', (_e, patch) => {
+    if (typeof patch?.filePath === 'string') autoRootFor(patch.filePath);
     const r = recordingIpc.saveRecording(ctx(), patch);
     syncTrackJson(r?.trackId);
     return r;
@@ -1783,15 +1849,20 @@ function registerIpc() {
     syncTrackJson(trackId);
     return r;
   });
-  ipcMain.handle('recording:pick', (_e, trackId, recId) => {
-    const r = recordingIpc.pickRecordingAudio(ctx(), trackId, recId);
+  ipcMain.handle('recording:pick', async (_e, trackId, recId) => {
+    // 以前这里没 await：挑文件还没落库就先写了 JSON（写的是旧路径）。顺手修掉。
+    const r = await recordingIpc.pickRecordingAudio(ctx(), trackId, recId);
+    autoRootFor(r?.filePath);
     syncTrackJson(trackId);
     return r;
   });
   // 同一演奏版本追加一个音质 / 转码文件：子记录只带文件信息，演奏信息留在父版本
   ipcMain.handle('recording:pickVariant', (_e, parentId) =>
     recordingIpc.pickRecordingVariant(ctx(), String(parentId)).then((r) => {
-      if (r) syncTrackJson(r.trackId);
+      if (r) {
+        autoRootFor(r.filePath);
+        syncTrackJson(r.trackId);
+      }
       return r;
     })
   );

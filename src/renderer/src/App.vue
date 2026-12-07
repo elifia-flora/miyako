@@ -39,6 +39,7 @@ import FactoryDefaults from './components/FactoryDefaults.vue';
 import { onFactoryPrefsEvent, syncFactorySnapshot } from './factorySync';
 import RecordingManager from './components/RecordingManager.vue';
 import MonitorDirs from './components/MonitorDirs.vue';
+import MediaRoots from './components/MediaRoots.vue';
 import AudioMetaDialog from './components/AudioMetaDialog.vue';
 import MetaApplyDialog from './components/MetaApplyDialog.vue';
 import { computeStartBars, formatMs, formatMsShort, tickToBarBeatSub, tickToMs } from '@shared/barbeat.js';
@@ -1258,6 +1259,7 @@ const PREF_TREE = [
       { id: 'play-step', label: 'prefs.step' },
       { id: 'play-click', label: 'prefs.versionClick' },
       { id: 'play-wave', label: 'prefs.waveCache' },
+      { id: 'play-roots', label: 'prefs.mediaRoots' },
       { id: 'play-lyrics', label: 'prefs.lyrics' },
       { id: 'play-desktop', label: 'prefs.desktopLyrics' },
     ],
@@ -7736,6 +7738,12 @@ onBeforeUnmount(() => {
             </div>
             <label class="pref-row" style="margin-top:6px"><input type="checkbox" v-model="desktopStyle.next" @input="syncDesktopStyle" /> {{ t('prefs.desktopNext') }}</label>
           </template>
+        </div>
+
+        <div class="s-sec" data-group="play" data-sec="play-roots">
+          <div class="s-h">{{ t('prefs.mediaRoots') }}</div>
+          <p class="faint tiny">{{ t('prefs.mediaRootsNote') }}</p>
+          <MediaRoots />
         </div>
 
         <div class="s-sec" data-group="win" data-sec="win-child">

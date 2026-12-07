@@ -45,13 +45,16 @@ export function normalizeLibraryRoots(raw, { foldCase = false } = {}) {
   let dropped = 0;
   for (const item of Array.isArray(raw) ? raw : []) {
     const id = String(item?.id ?? '').trim();
-    const p = monitorPathKey(item?.path, { foldCase });
-    if (!id || !p || seenId.has(id) || seenPath.has(p)) {
+    // 存下来的 path 保留用户写的**大小写**（Windows 上 `C:/Users/...` 被折成小写很难认）；
+    // 判重才用折叠后的键。两件事不能共用同一个字符串。
+    const p = monitorPathKey(item?.path, { foldCase: false });
+    const key = monitorPathKey(item?.path, { foldCase });
+    if (!id || !p || !key || seenId.has(id) || seenPath.has(key)) {
       dropped += 1;
       continue;
     }
     seenId.add(id);
-    seenPath.add(p);
+    seenPath.add(key);
     roots.push({ id, label: String(item?.label ?? ''), path: p });
   }
   return { roots, dropped };
