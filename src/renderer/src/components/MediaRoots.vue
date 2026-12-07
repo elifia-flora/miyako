@@ -48,13 +48,32 @@ async function load() {
   }
 }
 
+/**
+ * 摊平成普通对象再过 IPC。
+ *
+ * `roots.value` 是 `ref`，Vue 把数组和每个元素都包成了 Proxy；Electron 的
+ * structured clone 克隆不了 Proxy，`invoke` 会直接抛
+ * `An object could not be cloned.` —— 删根时的报错就是这么来的（RULES 里
+ * 早写着这条，我写这个组件时漏了）。
+ *
+ * 用 `map` 造新对象比 `JSON.parse(JSON.stringify())` 更明确：字段就这三个，
+ * 顺带把非字符串的脏值挡掉。
+ */
+function plainRoots(list: Root[]): Root[] {
+  return list.map((r) => ({
+    id: String(r.id ?? ''),
+    label: String(r.label ?? ''),
+    path: String(r.path ?? ''),
+  }));
+}
+
 /** 所有写操作都走这里：整段替换（少一条就是用户要删它），失败就回头问一次真相 */
 async function save(next: Root[]) {
   if (busy.value) return;
   busy.value = true;
   err.value = '';
   try {
-    const cfg = await api.config.update({ libraryRoots: next });
+    const cfg = await api.config.update({ libraryRoots: plainRoots(next) });
     roots.value = normalize(cfg?.libraryRoots);
   } catch (e: any) {
     err.value = String(e?.message ?? e);
