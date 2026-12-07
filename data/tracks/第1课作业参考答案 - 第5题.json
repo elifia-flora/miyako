@@ -1,6 +1,7 @@
 {
   "schemaVersion": 3,
   "uuid": "tr-mwdzpzjf-9hwfs9180f",
+  "parentId": null,
   "title": {
     "original": "第1课作业参考答案 - 第5题",
     "lang": null,
@@ -13,10 +14,15 @@
     "bpm": 72,
     "tempoUnit": null,
     "tempoChange": false,
-    "description": null
+    "description": null,
+    "formNumber": null,
+    "opusNumber": null,
+    "subType": null,
+    "tempoTerm": null
   },
   "period": null,
   "genre": null,
+  "progress": null,
   "compositionType": null,
   "form": null,
   "album": null,
