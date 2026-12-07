@@ -1362,26 +1362,61 @@ function registerIpc() {
   recordingIpc.setRecordingChangeHook(syncTrackJson);
 
   /**
-   * schema v4 迁移（每台机器一次）：把库里已有的录音清单写进各自的 JSON。
+   * schema v4：迁移 + 自愈。
    *
-   * 不写这一步的话，老档案的 JSON 永远停在 v3 —— 删库重建时只能靠 `timeline.audioPath`
-   * 补一条，「多版本」就还在库里、不在源里。只处理「真有过录音」的作品：
-   * 全库 1 万首时逐份写会把首次启动拖成十几秒，而没录音的作品本来就没有可写的清单。
-   * 标记文件放在 data/ 下（不是 tracks/），seed 不会把它当档案读。
+   * 首次（没有标记）把库里已有的录音清单写进各自 JSON —— 只处理「真有过录音」的作品，
+   * 全库 1 万首时逐份写会把首次启动拖成十几秒，没录音的作品本来也没有可写的清单。
+   *
+   * 之后每次启动只检查「标记写入之后被改过的 JSON」：旧版（0.99.6 不认识 schemaVersion，
+   * 写回固定 v3 且从库里重建）或用户手改降级过的那几份，只要库里有录音就补回 v4。
+   * 靠 mtime 当闸门：没被碰过的档案连读都不读，1 万首也不会拖慢启动。
    */
   const v4Marker = path.join(dataDir, '.json-v4');
-  if (!fs.existsSync(v4Marker)) {
-    const ids = handle.db
-      .prepare(`SELECT DISTINCT track_id AS id FROM recording WHERE deleted_at IS NULL`)
-      .all() as { id: string }[];
-    for (const row of ids) syncTrackJson(row.id);
+  const markerAt = fs.existsSync(v4Marker) ? fs.statSync(v4Marker).mtimeMs : 0;
+  const recTrackIds = new Set(
+    (
+      handle.db
+        .prepare(`SELECT DISTINCT track_id AS id FROM recording WHERE deleted_at IS NULL`)
+        .all() as { id: string }[]
+    ).map((r) => r.id)
+  );
+
+  if (!markerAt) {
+    for (const id of recTrackIds) syncTrackJson(id);
     try {
       fs.writeFileSync(v4Marker, JSON.stringify({ schemaVersion: 4, at: Date.now() }) + '\n');
     } catch (err) {
       // 写不了标记就下次再迁一次，不拦启动
       console.warn('[json] 无法写入迁移标记：', err);
     }
-    console.log(`[json] schema v4 迁移：${ids.length} 份档案写回录音清单`);
+    console.log(`[json] schema v4 迁移：${recTrackIds.size} 份档案写回录音清单`);
+  } else {
+    const tracksDir = path.join(dataDir, 'tracks');
+    let healed = 0;
+    if (fs.existsSync(tracksDir)) {
+      for (const file of fs.readdirSync(tracksDir)) {
+        if (!file.endsWith('.json')) continue;
+        const abs = path.join(tracksDir, file);
+        let st: fs.Stats;
+        try {
+          st = fs.statSync(abs);
+        } catch {
+          continue;
+        }
+        if (st.mtimeMs <= markerAt) continue; // 迁移之后没被碰过，不必读
+        let doc: any = null;
+        try {
+          doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+        } catch {
+          continue; // 坏 JSON 交给 seed 的告警，不在这里抢修
+        }
+        if (!doc || (Number(doc.schemaVersion) || 0) >= 4) continue;
+        if (typeof doc.uuid !== 'string' || !recTrackIds.has(doc.uuid)) continue;
+        syncTrackJson(doc.uuid);
+        healed += 1;
+      }
+    }
+    if (healed) console.log(`[json] 自愈：${healed} 份被降级的档案补回录音清单`);
   }
 
   /**

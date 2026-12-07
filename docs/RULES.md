@@ -183,6 +183,12 @@
   seed 在库里没有录音时按它重建。**写入口**：`recording.ts` 的 `normalizeOrder()` 与
   `setRecordingOffset()` 通过 `setRecordingChangeHook` 通知 `syncTrackJson`；
   新增录音写入口必须走到这两处之一，否则「界面改了、JSON 没改」，下次重建回到旧清单。
+- **新旧版本混用会互相覆盖**（2026-12-07）：0.99.6 及更早不认 `schemaVersion`，写回固定 v3
+  且从库重建，所以它**编辑一次就会把 `recordings` 整段抹掉**。两道防护：
+  ① 新版写回时保留原文件里「我们不认识的顶层键」（`writeTrackJson`），保证 v5 不会被 v4 抹；
+  ② 启动时检查「迁移标记之后被改过的 JSON」，发现 v3 且有录音就用 `syncTrackJson` 补回
+  （日志 `[json] 自愈 …`）。但旧版没法改，**不要用两个版本交替编辑同一份 data/**；
+  给用户发新档案时，说明旧版只能看到主录音。
 - **音频文件用引用，不写死绝对路径**（`shared/recording-ref.js`）：三种形态
   `root`（媒体根 id + 相对路径，可移植）/ `inData`（`data/` 内的收录副本）/
   `abs`（哪个根都不在时的兜底，界面标「仅本机」）。解析顺序由 `resolveFileRef` 决定；

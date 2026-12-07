@@ -441,6 +441,25 @@ export function writeTrackJson(ctx: JsonCtx, trackId: string): WriteResult | nul
   const current = idx.byId.get(trackId);
   let created = !fs.existsSync(path.join(dir, name));
 
+  /**
+   * 写回前先看原文件，把我们**不认识**的顶层键原样带回去。
+   *
+   * 为什么必须做（2026-12-07）：`buildTrackDoc` 是从库里重建的，只认识当前 schema 的字段。
+   * 于是任何「更新版本写进去、旧版本读回来再写」的过程，都会把新字段整段抹掉 ——
+   * 已经真实发生过一次：0.99.6 不认识 `recordings`（schema v4），用户拿它编辑一下，
+   * 八个版本就从 JSON 里消失。旧版没法改，但**新版必须保证自己不是下一个凶手**：
+   * 以后 v5 加字段、用户手加自定义键，都不会被 v4 覆盖掉。
+   *
+   * 只保留原文件有、我们没写的键；同名键仍以库为准（库是当前版本的真相）。
+   */
+  const oldPath = current ? path.join(dir, current) : path.join(dir, name);
+  const old = fs.existsSync(oldPath) ? readDocFile(oldPath) : null;
+  if (old && typeof old === 'object' && !Array.isArray(old)) {
+    for (const key of Object.keys(old)) {
+      if (!(key in doc)) doc[key] = old[key];
+    }
+  }
+
   if (current && current !== name) {
     try {
       fs.renameSync(path.join(dir, current), path.join(dir, name));
