@@ -163,6 +163,12 @@
 - **作品层 vs 录音层**（迁移 004）：作曲家/时期/调式在 `track`；演奏家/乐团/指挥/混音/母带/发行年在
   `recording`（刻意没有 composer）。`syncTrackFromRecording` 必须**保留** `track.file_path`
   （否则切版本把能播的歌弄哑）。
+- **绑上音频 = 写 `track.file_path` + 至少一条 `recording` 行**（2026-12-07）：
+  列表树的音源子行与展开箭头只认 `recording`（`tracks:list` 的 `recordingVersions` 不查
+  `track.file_path`）。只写 `file_path` 的话，这首明明挂着音频却没有展开箭头 —— 点开详情
+  才会被 `ensureRecordingForTrack` 补一条，于是表现成「有的曲目有、有的没有」，像随机 bug。
+  所有绑定入口（seed / `audio:pick` / `audio:setPath` / `tracks:upsert`）都要顺手 ensure；
+  历史缺口由启动时的 `seed.backfillRecordings()` 一次补齐（只补真有文件、真缺行的那几条）。
 - **当前版本 ≠ 默认版本**：`is_default`（点作品播它）vs `audioState.recId`（波形画哪版）。
 - **顺序即播放优先级**：`seq_order` 是唯一真相；新增用 `MAX(seq_order)+1`；
   `is_default` 必须**先全清零再置 1**并包事务。

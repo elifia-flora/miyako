@@ -1453,6 +1453,11 @@ function registerIpc() {
   ipcMain.handle('tracks:get', (_e, id) => tracks.getTrack(ctx(), id));
   ipcMain.handle('tracks:upsert', (_e, patch) => {
     const id = tracks.upsertTrack(ctx(), patch);
+    // 导入器可能直接带着 filePath 建行：顺手补一条录音版本，
+    // 否则列表树里看不到可展开的音源（只在真有路径时跑，没有就立刻返回）
+    if (typeof patch?.filePath === 'string' && patch.filePath) {
+      recordingIpc.ensureRecordingForTrack(ctx(), id);
+    }
     syncTrackJson(id);
     return id;
   });
@@ -1638,14 +1643,23 @@ function registerIpc() {
   ipcMain.handle('audio:resolve', (_e, trackId) => audioIpc.resolveAudio(ctx(), trackId));
   // 双击某个演奏版本：解析那一条录音的文件地址（不写库）
   ipcMain.handle('audio:resolveRecording', (_e, trackId, recId) => audioIpc.resolveRecordingAudio(ctx(), trackId, recId));
-  ipcMain.handle('audio:pick', (e, trackId) => {
-    const r = audioIpc.pickAudio(ctx(), trackId);
+  ipcMain.handle('audio:pick', async (e, trackId) => {
+    // 必须等对话框与写入完成：pickAudio 是异步的，提前 ensure 会拿到旧路径
+    const r = await audioIpc.pickAudio(ctx(), trackId);
+    /**
+     * 手动绑上音频之后立刻补一条录音版本行。
+     *
+     * `setAudioPath` 只写作品层的 `file_path`；列表树的音源子行只认 `recording`，
+     * 所以不补的话「刚选完音频，列表里还是不能展开」。有录音时这里什么也不做。
+     */
+    recordingIpc.ensureRecordingForTrack(ctx(), trackId);
     bumpProgressIfRaw(handle.db, trackId);
     syncTrackJson(trackId);
     return r;
   });
   ipcMain.handle('audio:setPath', (_e, trackId, filePath) => {
     const r = audioIpc.setAudioPath(ctx(), trackId, filePath);
+    recordingIpc.ensureRecordingForTrack(ctx(), trackId);
     bumpProgressIfRaw(handle.db, trackId);
     syncTrackJson(trackId);
     return r;

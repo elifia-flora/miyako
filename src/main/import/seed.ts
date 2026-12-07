@@ -6,6 +6,7 @@ import { normalizeLang } from '../../shared/lang.js';
 import { planSeedIds } from '../../shared/seedid.js';
 import type { VocabSet } from '../vocab/load';
 import { setAudioPath } from '../ipc/audio';
+import { ensureRecordingForTrack } from '../ipc/recording';
 import { parsedFor } from '../ipc/analysis';
 import { analysisIdFor, newTrackId } from '../db/ids';
 import { writeFileAtomic } from '../atomic-write.js';
@@ -482,6 +483,8 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
     if (parentExists.get(entry.parentId)) setParent.run(entry.parentId, trackId);
   }
 
+  backfillRecordings(db, dataDir);
+
   /**
    * 把这一遍读到的档案直接交给索引缓存。
    *
@@ -513,3 +516,43 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
   for (const w of warns) console.warn(`[seed] ${w}`);
   return result;
 }
+
+/**
+ * 补齐「有音源、却没有录音版本行」的作品。
+ *
+ * 为什么会有这种半截状态：录音版本是后来的迁移才有的表，而导入器一直只把路径写在
+ * 作品层（`track.file_path`）。列表树的「可展开音源」只认 `recording` 行，于是一批
+ * 明明绑了音频的老档案在列表里没有展开箭头 —— 点开详情才会被 `ensureRecordingForTrack`
+ * 顺手补一条，所以表现成「有的曲目有、有的没有」，看起来像随机 bug。
+ *
+ * 放在启动时做一次，而不是让列表接口边读边写：list 是只读语义，300 行里逐行 probe
+ * 会把首屏拖慢；而这里只有**确实缺行**的才跑，正常情况下一条都没有（一次 SQL 就结束）。
+ */
+export function backfillRecordings(db: Database.Database, dataDir: string): number {
+  let missing: { id: string }[] = [];
+  try {
+    missing = db
+      .prepare(
+        `SELECT t.id FROM track t
+          WHERE t.deleted_at IS NULL
+            AND t.file_path IS NOT NULL AND t.file_path <> ''
+            AND NOT EXISTS (
+              SELECT 1 FROM recording r WHERE r.track_id = t.id AND r.deleted_at IS NULL
+            )`
+      )
+      .all() as { id: string }[];
+  } catch {
+    // 老库还没跑完迁移（没有 recording 表）：留给迁移之后那一次启动
+    return 0;
+  }
+  if (!missing.length) return 0;
+
+  let made = 0;
+  for (const row of missing) {
+    // ensure 自己会判断文件还在不在：换机器后失效的旧路径就此跳过，不会造出假音源
+    if (ensureRecordingForTrack({ db, dataDir }, row.id)) made++;
+  }
+  if (made) console.log(`[seed] 补齐录音版本 ${made} 首（原来只有作品级音频路径）`);
+  return made;
+}
+
