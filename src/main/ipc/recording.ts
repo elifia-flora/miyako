@@ -797,10 +797,13 @@ export function setRecordingOffset(
     ctx.db
       .prepare(`UPDATE recording SET audio_offset_ms = ?, updated_at = ? WHERE id = ?`)
       .run(v, now, rootId);
+    // 偏移逐版本存在 JSON 里（schema v4）：改完要写回，否则重建时又回到旧值
+    notifyChanged(trackId);
     return v;
   }
   ctx.db
     .prepare(`UPDATE analysis SET audio_offset_ms = ?, updated_at = ? WHERE track_id = ? AND deleted_at IS NULL`)
     .run(v, now, trackId);
+  notifyChanged(trackId);
   return v;
 }
