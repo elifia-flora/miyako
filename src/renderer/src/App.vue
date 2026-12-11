@@ -1260,6 +1260,17 @@ const PREF_TREE = [
     ],
   },
   {
+    /**
+     * 「文件」：和磁盘打交道的设置（目前只有监控目录）。
+     *
+     * 单独一组而不是塞进「播放」：监控目录决定「库里有什么」，不是「怎么播」。
+     * 这里只放一个入口 —— 真正的设置全在监控窗口里，选项页不重复实现一遍。
+     */
+    id: 'file',
+    label: 'prefs.tabFile',
+    children: [{ id: 'file-monitor', label: 'prefs.monitorFiles' }],
+  },
+  {
     id: 'search',
     label: 'prefs.tabSearch',
     children: [{ id: 'search-scope', label: 'prefs.search' }],
@@ -1282,9 +1293,8 @@ const PREF_TREE = [
       { id: 'play-step', label: 'prefs.step' },
       { id: 'play-click', label: 'prefs.versionClick' },
       { id: 'play-wave', label: 'prefs.waveCache' },
+      { id: 'play-import', label: 'prefs.audioImport' },
       { id: 'play-roots', label: 'prefs.mediaRoots' },
-      { id: 'play-lyrics', label: 'prefs.lyrics' },
-      { id: 'play-desktop', label: 'prefs.desktopLyrics' },
     ],
   },
   {
@@ -1292,6 +1302,9 @@ const PREF_TREE = [
     label: 'prefs.tabWin',
     children: [
       { id: 'win-child', label: 'prefs.childWins' },
+      // 歌词播报器与桌面歌词都是「一个窗口」，归窗口组；它们原来在播放组，2026-12-11 按用户口径搬过来
+      { id: 'play-lyrics', label: 'prefs.lyrics' },
+      { id: 'play-desktop', label: 'prefs.desktopLyrics' },
       { id: 'win-config', label: 'prefs.startupConfig' },
     ],
   },
@@ -1300,6 +1313,7 @@ const prefsPanes = ref<HTMLElement | null>(null);
 const prefsTab = ref('look-lang');
 const prefOpen = ref<Record<string, boolean>>({
   look: true,
+  file: true,
   search: true,
   edit: true,
   play: true,
@@ -2134,6 +2148,11 @@ const ZOOMS = [0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
 /* ---- 歌词播报器 / 桌面歌词选项 ---- */
 const lyricsAutoOpen = ref(readBool('ma-lyrics-auto', FACTORY_DEFAULTS.lyricsAuto));
+/**
+ * 同名不同格式的默认处理方式（config.json 的 audioImport.policy）。
+ * 单首可以在录音管理里覆盖；这里只是「新导入」的默认值。
+ */
+const audioPolicy = ref<'all' | 'highest'>('all');
 /* ---- 启动配置（userData/config.json） ----
  * 歌词 / 帮助的自动打开、安全模式都以文件为准；localStorage 只用于旧版本迁移。
  */
@@ -2266,6 +2285,7 @@ async function loadAppConfig() {
     }
     lyricsAutoOpen.value = cfg.startup.lyrics;
     helpAutoOpen.value = cfg.startup.help;
+    audioPolicy.value = cfg.audioImport?.policy === 'highest' ? 'highest' : 'all';
     safeMode.value = cfg.safeMode;
     scrollbarPref.value = normalizeScrollbar(cfg.scrollbar);
     applyScrollbarPref(scrollbarPref.value);
@@ -2283,6 +2303,7 @@ async function saveStartupConfig(patch: any) {
     const cfg = await api.config.update(patch);
     lyricsAutoOpen.value = cfg.startup.lyrics;
     helpAutoOpen.value = cfg.startup.help;
+    audioPolicy.value = cfg.audioImport?.policy === 'highest' ? 'highest' : 'all';
     safeMode.value = cfg.safeMode;
     scrollbarPref.value = normalizeScrollbar(cfg.scrollbar);
     applyScrollbarPref(scrollbarPref.value);
@@ -2297,6 +2318,22 @@ async function saveStartupConfig(patch: any) {
     configBusy.value = false;
   }
 }
+/**
+ * 从选项页打开监控窗口。
+ *
+ * 监控是个大窗口，选项是盖在上面的一层；两个都开着时监控会被选项挡住（实测）。
+ * 所以先收掉选项 —— 和「打开歌词播报器」开一个独立窗口的语义一致：
+ * 你去看那件事，选项等回来再说。
+ */
+function openMonitorFromPrefs() {
+  showPrefs.value = false;
+  showMonitor.value = true;
+}
+
+function saveAudioPolicy() {
+  void saveStartupConfig({ audioImport: { policy: audioPolicy.value } });
+}
+
 function saveLyricsAuto() {
   void saveStartupConfig({ startup: { lyrics: lyricsAutoOpen.value } });
 }
@@ -6727,13 +6764,15 @@ onBeforeUnmount(() => {
       v-if="showRecManager && detail"
       :track-id="detail.id"
       :recordings="recordings"
+      :audio-policy="detail.audioPolicy"
       :initial-id="recManagerInitial"
       @close="showRecManager = false"
       @changed="onRecManagerChanged"
     />
 
     <!-- 监控指定路径的文件变化：目录清单、状态、手动扫描、重复文件 -->
-    <MonitorDirs v-if="showMonitor" @close="showMonitor = false" />
+    <!-- 合并会软删一条作品：列表和左上角的总数都要重算，所以走 refreshDetail -->
+    <MonitorDirs v-if="showMonitor" @close="showMonitor = false" @changed="void refreshDetail()" />
 
     <!-- 导入文件夹：先定范围（含不含子目录），再弹系统目录框。
          这一问必须放在选目录之前 —— 选完才问「要不要递归」就得重扫一遍。 -->
@@ -7398,6 +7437,15 @@ onBeforeUnmount(() => {
           <p class="faint tiny">{{ t('prefs.numeralNote') }}</p>
         </div>
 
+        <div class="s-sec" data-group="file" data-sec="file-monitor">
+          <div class="s-h">{{ t('prefs.monitorFiles') }}</div>
+          <p class="faint tiny">{{ t('prefs.monitorFilesNote') }}</p>
+          <!-- 真正的设置在监控窗口里：选项页只做入口，不再实现一遍同样的表单 -->
+          <button class="chip" style="margin-top: 6px" @click="openMonitorFromPrefs">
+            {{ t('prefs.openMonitor') }}
+          </button>
+        </div>
+
         <div class="s-sec" data-group="search" data-sec="search-scope">
           <div class="s-h">{{ t('prefs.search') }}</div>
           <p class="faint tiny">{{ t('prefs.searchNote') }}</p>
@@ -7732,40 +7780,33 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="s-sec" data-group="play" data-sec="play-lyrics">
-          <div class="s-h">{{ t('prefs.lyrics') }}</div>
-          <p class="faint tiny">{{ t('prefs.lyricsNote') }}</p>
+        <div class="s-sec" data-group="play" data-sec="play-import">
+          <div class="s-h">{{ t('prefs.audioImport') }}</div>
+          <p class="faint tiny">{{ t('prefs.audioImportNote') }}</p>
           <label class="pref-row">
             <input
-              type="checkbox"
-              v-model="lyricsAutoOpen"
-              data-field="lyricsAuto"
-              :disabled="safeMode || configBusy"
-              @change="saveLyricsAuto"
+              type="radio"
+              name="audio-policy"
+              value="all"
+              v-model="audioPolicy"
+              data-field="audioPolicyAll"
+              :disabled="configBusy"
+              @change="saveAudioPolicy"
             />
-            {{ t('prefs.lyricsAuto') }}
+            {{ t('prefs.audioPolicyAll') }}
           </label>
-          <button class="chip" style="margin-top:6px" @click="api.win.openLyrics()">{{ t('prefs.lyricsOpen') }}</button>
-        </div>
-
-        <div class="s-sec" data-group="play" data-sec="play-desktop">
-          <div class="s-h">{{ t('prefs.desktopLyrics') }}</div>
-          <p class="faint tiny">{{ t('prefs.desktopLyricsNote') }}</p>
-          <label class="pref-row"><input type="checkbox" v-model="desktopEnable" @change="syncDesktopEnable" /> {{ t('prefs.desktopEnable') }}</label>
-          <template v-if="desktopEnable">
-            <div class="pref-row-group">
-              <label>{{ t('prefs.desktopSize') }} {{ desktopStyle.size }}px</label>
-              <input type="range" min="16" max="64" v-model.number="desktopStyle.size" @input="syncDesktopStyle" />
-            </div>
-            <div class="pref-row-group">
-              <label>{{ t('prefs.desktopOpacity') }} {{ desktopOpacityPct }}%</label>
-              <input type="range" min="20" max="100" v-model.number="desktopOpacityPct" @input="onDesktopOpacity" />
-            </div>
-            <div class="zoom-row" style="margin-top:6px">
-              <button v-for="c in desktopColors" :key="c.id" class="chip small" :class="{ on: desktopStyle.color === c.id }" @click="setDesktopColor(c.id)">{{ c.label }}</button>
-            </div>
-            <label class="pref-row" style="margin-top:6px"><input type="checkbox" v-model="desktopStyle.next" @input="syncDesktopStyle" /> {{ t('prefs.desktopNext') }}</label>
-          </template>
+          <label class="pref-row">
+            <input
+              type="radio"
+              name="audio-policy"
+              value="highest"
+              v-model="audioPolicy"
+              data-field="audioPolicyHighest"
+              :disabled="configBusy"
+              @change="saveAudioPolicy"
+            />
+            {{ t('prefs.audioPolicyHighest') }}
+          </label>
         </div>
 
         <div class="s-sec" data-group="play" data-sec="play-roots">
@@ -7787,6 +7828,42 @@ onBeforeUnmount(() => {
             {{ t('prefs.helpAuto') }}
           </label>
           <p class="faint tiny">{{ t('prefs.helpAutoNote') }}</p>
+        </div>
+
+        <div class="s-sec" data-group="win" data-sec="play-lyrics">
+          <div class="s-h">{{ t('prefs.lyrics') }}</div>
+          <p class="faint tiny">{{ t('prefs.lyricsNote') }}</p>
+          <label class="pref-row">
+            <input
+              type="checkbox"
+              v-model="lyricsAutoOpen"
+              data-field="lyricsAuto"
+              :disabled="safeMode || configBusy"
+              @change="saveLyricsAuto"
+            />
+            {{ t('prefs.lyricsAuto') }}
+          </label>
+          <button class="chip" style="margin-top:6px" @click="api.win.openLyrics()">{{ t('prefs.lyricsOpen') }}</button>
+        </div>
+
+        <div class="s-sec" data-group="win" data-sec="play-desktop">
+          <div class="s-h">{{ t('prefs.desktopLyrics') }}</div>
+          <p class="faint tiny">{{ t('prefs.desktopLyricsNote') }}</p>
+          <label class="pref-row"><input type="checkbox" v-model="desktopEnable" @change="syncDesktopEnable" /> {{ t('prefs.desktopEnable') }}</label>
+          <template v-if="desktopEnable">
+            <div class="pref-row-group">
+              <label>{{ t('prefs.desktopSize') }} {{ desktopStyle.size }}px</label>
+              <input type="range" min="16" max="64" v-model.number="desktopStyle.size" @input="syncDesktopStyle" />
+            </div>
+            <div class="pref-row-group">
+              <label>{{ t('prefs.desktopOpacity') }} {{ desktopOpacityPct }}%</label>
+              <input type="range" min="20" max="100" v-model.number="desktopOpacityPct" @input="onDesktopOpacity" />
+            </div>
+            <div class="zoom-row" style="margin-top:6px">
+              <button v-for="c in desktopColors" :key="c.id" class="chip small" :class="{ on: desktopStyle.color === c.id }" @click="setDesktopColor(c.id)">{{ c.label }}</button>
+            </div>
+            <label class="pref-row" style="margin-top:6px"><input type="checkbox" v-model="desktopStyle.next" @input="syncDesktopStyle" /> {{ t('prefs.desktopNext') }}</label>
+          </template>
         </div>
 
         <!-- 启动配置：外置 config.json。选项里改会立刻写盘；手改文件则重启生效。 -->

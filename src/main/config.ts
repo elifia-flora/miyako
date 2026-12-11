@@ -29,6 +29,8 @@ const DEFAULTS: AppConfig = {
   scrollbar: defaultScrollbar(),
   monitor: { dirs: [] },
   libraryRoots: [],
+  // 默认全存：同名不同格式都登记，最好的那份当主音质。想省心的自己去选项里切
+  audioImport: { policy: 'all' },
 };
 
 /**
@@ -56,6 +58,7 @@ export class ConfigStore {
     scrollbar: { ...DEFAULTS.scrollbar },
     monitor: { dirs: [] },
     libraryRoots: [],
+    audioImport: { policy: 'all' },
   };
   /** 原文件里本程序不认识的键：界面改选项时原样带回去，不悄悄删掉 */
   private raw: Record<string, any> = {};
@@ -76,6 +79,7 @@ export class ConfigStore {
       scrollbar: { ...this.config.scrollbar },
       // 表要连条目一起复制：外面拿到的是快照，改它不该改到内存里那份
       monitor: { dirs: this.config.monitor.dirs.map((d) => ({ ...d, ignoredDup: [...d.ignoredDup] })) },
+      audioImport: { ...this.config.audioImport },
     };
   }
 
@@ -116,6 +120,15 @@ export class ConfigStore {
      */
     if (Array.isArray((patch as any)?.libraryRoots)) {
       this.config.libraryRoots = normalizeLibraryRoots((patch as any).libraryRoots, { foldCase: FOLD_CASE }).roots;
+    }
+    /**
+     * 音频导入策略：只认白名单两个值，其它一律当没写。
+     * 不做成「任意字符串」是故意的 —— 它决定要不要**不登记**用户的文件，
+     * 拼错一个字母就变成另一个行为，退回默认值至少是保守的那个。
+     */
+    if (plainObject((patch as any)?.audioImport)) {
+      const p = String((patch as any).audioImport.policy ?? '').toLowerCase();
+      if (p === 'all' || p === 'highest') this.config.audioImport = { policy: p };
     }
     if (!this.write()) {
       // 写盘失败就不装作成功：界面要能告诉用户「这次没存进去」
@@ -174,6 +187,9 @@ export class ConfigStore {
         scrollbar: normalizeScrollbar(parsed.scrollbar),
         monitor: { dirs: monitor.dirs },
         libraryRoots: roots.roots,
+        audioImport: {
+          policy: String((parsed.audioImport as any)?.policy ?? '').toLowerCase() === 'highest' ? 'highest' : 'all',
+        },
       };
       this.parseError = null;
     } catch (e: any) {
@@ -206,6 +222,7 @@ export class ConfigStore {
         // 用户很可能在 config.json 里给 monitor 加了自己的字段：照旧保留，只覆盖 dirs
         monitor: { ...rawMonitor, dirs: this.config.monitor.dirs },
         libraryRoots: this.config.libraryRoots,
+        audioImport: this.config.audioImport,
       };
       const tmp = `${this.file}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(out, null, 2) + '\n', 'utf8');

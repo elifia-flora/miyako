@@ -66,6 +66,7 @@ function parseNameList(v: unknown): string[] {
 const BASE_SELECT = `
   SELECT t.id, t.parent_id, t.title, t.title_lang, t.composer, t.performer, t.album, t.album_track_no,
          t.genre, t.period, t.composition_type, t.duration_ms, t.file_path, t.extra, t.updated_at,
+         t.audio_policy,
          a.meter_num, a.meter_den, a.tempo_value, a.id AS analysis_id
     FROM track t
     LEFT JOIN analysis a ON a.track_id = t.id AND a.deleted_at IS NULL
@@ -378,6 +379,7 @@ export function listTracks({ db, dataDir }: ListCtx, q: TrackQuery = {}): TrackR
       tagCount: (countTags.get(r.id) as any).c,
       keys,
       progress: typeof extra?.progress === 'string' && extra.progress ? extra.progress : null,
+      audioPolicy: r.audio_policy === 'all' || r.audio_policy === 'highest' ? r.audio_policy : null,
       hasAudio: hasPlayableAudio(dataDir, r.title, r.file_path),
       neteaseUrl: netease,
       recordingVersions: recByTrack.get(r.id) ?? [],
@@ -456,6 +458,7 @@ export function getTrack({ db, dataDir }: ListCtx, id: string): TrackDetail | nu
       ? (db.prepare(`SELECT key_name FROM analysis_marker WHERE analysis_id=? AND kind='key' ORDER BY tick`).all(analysisRow.id) as any[]).map((k) => k.key_name)
       : [],
     progress: typeof extra.progress === 'string' && extra.progress ? extra.progress : null,
+    audioPolicy: row.audio_policy === 'all' || row.audio_policy === 'highest' ? row.audio_policy : null,
     hasAudio: hasPlayableAudio(dataDir, row.title, row.file_path),
     neteaseUrl: extra?.links?.netease ?? null,
     recordingVersions: recordings.map((r) => {
@@ -585,7 +588,14 @@ export function upsertTrack({ db }: ListCtx, patch: Record<string, unknown>): st
  */
 export function createTrack(
   { db }: ListCtx,
-  patch: { title?: string; parentId?: string } = {}
+  patch: {
+    title?: string;
+    parentId?: string;
+    /** 导入时从标签读到的人名 / 专辑 / 作曲；手建作品不传 */
+    performer?: string;
+    album?: string;
+    composer?: string;
+  } = {}
 ): { id: string; analysisId: string; title: string } {
   const now = Date.now();
   /**
@@ -609,14 +619,25 @@ export function createTrack(
     patch.parentId &&
     (db.prepare(`SELECT parent_id FROM track WHERE id = ? AND deleted_at IS NULL`).get(patch.parentId) as any);
   const parentId = patch.parentId && parentRow && parentRow.parent_id == null ? patch.parentId : null;
+  /**
+   * 标签里的艺术家 / 专辑 / 作曲只做「建议值」，空串按 NULL 存。
+   * 不写进 `extra`：这几个是**可搜索**的结构化字段（`t.performer LIKE`），
+   * 塞进 JSON 就搜不到了 —— 而列表里又没有表演者列，搜索是唯一的入口。
+   */
+  const performer = String(patch.performer ?? '').trim() || null;
+  const album = String(patch.album ?? '').trim() || null;
+  const composer = String(patch.composer ?? '').trim() || null;
 
   db.transaction(() => {
     db.prepare(`
       INSERT INTO track (id, parent_id, title, title_lang, title_sort, composer, performer, album, genre, period,
                          duration_ms, file_path, file_hash, notes, extra, added_at, updated_at)
-      VALUES (@id, @parentId, @title, NULL, @titleSort, NULL, NULL, NULL, NULL, NULL,
+      VALUES (@id, @parentId, @title, NULL, @titleSort, @composer, @performer, @album, NULL, NULL,
               NULL, NULL, NULL, NULL, @extra, @now, @now)
-    `).run({ id, parentId, title, titleSort: title.toLowerCase(), extra: JSON.stringify({ source: 'manual', progress: 'raw' }), now });
+    `).run({
+      id, parentId, title, titleSort: title.toLowerCase(), performer, album, composer,
+      extra: JSON.stringify({ source: 'manual', progress: 'raw' }), now,
+    });
 
     /**
      * 拍号 / 速度一律留空：新建 = 还没量过，不是「4/4 · 120」。

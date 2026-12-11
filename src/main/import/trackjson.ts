@@ -209,6 +209,11 @@ export function buildTrackDoc(db: Database.Database, trackId: string, dataDir = 
 
   const doc = {
     schemaVersion: 4,
+    /**
+     * 单曲的音质策略。空表示「跟随全局」—— 写 `null` 只会让每份档案多一行噪音，
+     * 而「没写」和「跟随」本来就是同一件事。
+     */
+    audioPolicy: t.audio_policy === 'all' || t.audio_policy === 'highest' ? t.audio_policy : undefined,
     /** = track.id。seed 优先用它，保证「同一首」不会因为改名而变成两条 */
     uuid: t.id,
     /** 乐章子项指向母作品；独立作品 / 母作品自身为 null（纯加法，老档案无此键即 null） */

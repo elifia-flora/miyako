@@ -117,6 +117,9 @@ const api = {
      * 路径由 pathForFile 从系统拖放的 File 上取，资源管理器、Everything、访达走的是同一条。
      */
     importAudio: (input: unknown) => invoke('tracks:import-audio', input),
+    /** 单曲音质策略：null = 跟随全局，'all' / 'highest' = 这一首自己说了算 */
+    setAudioPolicy: (trackId: string, policy: string | null) =>
+      invoke('tracks:setAudioPolicy', trackId, policy),
     pathForFile: (file: File) => {
       try {
         return webUtils.getPathForFile(file);
@@ -265,6 +268,11 @@ const api = {
     setPath: (trackId: string, filePath: string) => invoke('audio:setPath', trackId, filePath),
     /** 某一条音频文件里写的元数据（bext / iXML / ID3 / Vorbis comment），只读。recId 省略 = 主录音 */
     tags: (trackId: string, recId?: string | null) => invoke('audio:tags', trackId, recId ?? null),
+    /** 库里「同目录同名」却还是两条独立作品的组（监控页的「同名不同格式」区） */
+    pairs: () => invoke('audio:pairs'),
+    /** 把 drop 那条并进 keep：它的录音变成 keep 的音质文件，空作品被软删 */
+    mergePair: (keepTrackId: string, dropTrackId: string) =>
+      invoke('audio:merge-pair', keepTrackId, dropTrackId),
   },
   /**
    * 波形缓存（磁盘层）：键是「路径 + 字节数 + 修改时间」，值是一段二进制峰值金字塔。

@@ -218,10 +218,12 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
   const insTrack = db.prepare(`
     INSERT INTO track (id, title, title_lang, title_sort, composer, performer, album, genre, period,
                        composition_type, form,
-                       duration_ms, file_path, file_hash, notes, extra, added_at, updated_at)
+                       duration_ms, file_path, file_hash, notes, extra, added_at, updated_at,
+                       audio_policy)
     VALUES (@id, @title, @titleLang, @titleSort, @composer, @performer, @album, @genre, @period,
             @compositionType, @form,
-            NULL, NULL, NULL, @notes, @extra, @now, @now)
+            NULL, NULL, NULL, @notes, @extra, @now, @now,
+            @audioPolicy)
   `);
   const insAnalysis = db.prepare(`
     INSERT INTO analysis (id, track_id, title, ppq, tempo_value, tempo_unit, meter_num, meter_den,
@@ -321,6 +323,9 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
       compositionType: doc.compositionType ?? null,
       form: doc.form ?? null,
       period: doc.period ?? null,
+      // 单曲的音质策略（schema v4 之后的可选字段）：只有 all / highest 才认，其余当跟随全局
+      audioPolicy:
+        doc.audioPolicy === 'all' || doc.audioPolicy === 'highest' ? doc.audioPolicy : null,
       notes: doc.basic?.description ?? null,
       // extra 是「不配进列」的档案余量：副标题、别名、制作名单、外链、情绪标签
       extra: JSON.stringify({

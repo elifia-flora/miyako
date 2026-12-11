@@ -22,6 +22,11 @@ export interface TrackRow {
   performer: string | null;
   /** 所属专辑。数据库里一直有这一列，之前没接到界面上 */
   album: string | null;
+  /**
+   * 单曲的音质保留策略。`null` = 跟随全局（config.json 的 audioImport.policy）。
+   * 只影响「同名不同格式」的导入，不影响已有文件。
+   */
+  audioPolicy: 'all' | 'highest' | null;
   /** 在这张专辑里是第几首（1 起）。专辑名是自由文本，序号是它内部的顺序 */
   albumTrackNo: number | null;
   genre: string | null;
@@ -802,6 +807,17 @@ export interface AppConfig {
   monitor: MonitorConfig;
   /** 媒体根：录音版本相对路径的基准。文件里没有这一段就是空表（全部退绝对路径） */
   libraryRoots: LibraryRoot[];
+  /** 音频导入：同名不同格式怎么处理。文件里没有这一段时按 all（全存） */
+  audioImport: AudioImportConfig;
+}
+
+/**
+ * 同名不同格式（`x.flac` + `x.mp3`）的默认处理方式。
+ * 单首可以从 `track.audio_policy` 覆盖，NULL 表示跟随这里。
+ */
+export interface AudioImportConfig {
+  /** all = 都登记，最好的作主音质；highest = 只登记最好的那一份 */
+  policy: 'all' | 'highest';
 }
 
 export interface AppConfigSnapshot extends AppConfig {
@@ -825,6 +841,8 @@ export interface AppConfigPatch {
   monitor?: MonitorConfig;
   /** 整段替换，理由同上：少一个根就是用户要删它 */
   libraryRoots?: LibraryRoot[];
+  /** 只改 policy；其余字段不动 */
+  audioImport?: Partial<AudioImportConfig>;
 }
 
 export interface Api {

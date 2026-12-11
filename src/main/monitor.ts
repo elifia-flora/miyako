@@ -54,6 +54,7 @@ import {
 } from '../shared/monitor.js';
 import type { Ctx } from './ipc/audio';
 import { importDroppedAudio, probePatch } from './ipc/dropaudio';
+import { attachQualityFile } from './ipc/audiomerge';
 import { hashFile } from './ipc/filehash';
 import { saveRecording } from './ipc/recording';
 import { softDeleteTrack } from './ipc/tracks';
@@ -154,7 +155,11 @@ interface DirRuntime {
 export interface MonitorDeps {
   ctx: Ctx;
   /** 配置唯一读写方（RULES §32）。监控目录就存在 config.json 的 `monitor` 段 */
-  cfg: { get(): { monitor: { dirs: MonitorDirConfig[] } }; update(patch: any): unknown; file: string };
+  cfg: {
+    get(): { monitor: { dirs: MonitorDirConfig[] }; audioImport?: { policy?: string } };
+    update(patch: any): unknown;
+    file: string;
+  };
   /** 每次写完一件作品都要镜像回 data/tracks/*.json —— 由 index.ts 注入，别在这里另开一条 */
   syncJson: (trackId: string) => void;
   /** 状态变了就往渲染层推一份快照 */
@@ -306,6 +311,8 @@ export class MonitorService {
   private deps: MonitorDeps;
   private dirs = new Map<string, DirRuntime>();
   private dups = new Map<string, MonitorDuplicate>();
+  /** 「已有更高音质、未登记」提示过的路径（只在本次进程内，避免周期扫描刷日志） */
+  private skippedLower = new Set<string>();
   private fold: boolean;
   private stopped = false;
   private active = 0;
@@ -1196,7 +1203,7 @@ export class MonitorService {
       rt.retries.delete(key);
 
       const hit = this.findByHash(hash);
-      if (!hit) return await this.importFresh(rt, abs);
+      if (!hit) return await this.importFresh(rt, abs, hash);
       if (this.pkey(hit.filePath) === key) return 'skipped';
       // 原文件不在了 = 这是移动，优先按移动处理，不受「不再提醒」影响
       if (!(await this.exists(hit.filePath))) return await this.relocate(rt, hit, abs, hash);
@@ -1217,8 +1224,47 @@ export class MonitorService {
     }
   }
 
-  /** 真·新文件：交给拖放那条管线（路径优先匹配，哈希判重由上面已经做过） */
-  private async importFresh(rt: DirRuntime, abs: string): Promise<ImportOutcome> {
+  /**
+   * 真·新文件：先看是不是「同名不同格式」的另一份编码，不是才建新作品。
+   *
+   * 哈希判重在上面已经做过，这里判的是「字节不同、但是同一份录音」（flac 与 mp3
+   * 必然哈希不同）。判据只有「同目录 + 去扩展名的文件名」，见 `shared/audiomerge.js`。
+   */
+  private async importFresh(rt: DirRuntime, abs: string, hash: string | null): Promise<ImportOutcome> {
+    let attached;
+    try {
+      attached = attachQualityFile(this.deps.ctx, abs, {
+        hash,
+        globalPolicy: this.deps.cfg.get().audioImport?.policy ?? 'all',
+      });
+    } catch (err: any) {
+      // 合并失败不能让文件凭空消失：退回普通导入，至少它还在库里
+      rt.failedCount++;
+      this.noteError(rt, `合并音质失败：${abs} — ${err?.message ?? err}`);
+      attached = { outcome: 'created' as const };
+    }
+
+    if (attached.outcome === 'variant' || attached.outcome === 'promoted') {
+      rt.added++;
+      if (attached.trackId) this.deps.syncJson(attached.trackId);
+      const what = attached.outcome === 'promoted' ? '升为主音质' : '记作同版音质';
+      this.log(rt, `${what}：${attached.title ?? ''} ← ${abs}`);
+      return 'added';
+    }
+    if (attached.outcome === 'skipped') {
+      rt.skipped++;
+      /**
+       * 「已有更高音质」在每轮扫描里都会再判一次（这是**故意**的：高音质那份被删掉时，
+       * 这一份要能立刻补上）。所以只在本次进程内记一次日志，别让 30 分钟的周期扫描
+       * 把它刷成刷屏。
+       */
+      if (attached.reason === 'lower' && !this.skippedLower.has(this.pkey(abs))) {
+        this.skippedLower.add(this.pkey(abs));
+        this.log(rt, `已有更高音质，未登记：${abs}`);
+      }
+      return 'skipped';
+    }
+
     const res = await importDroppedAudio(this.deps.ctx, { paths: [abs], mode: 'tracks', matchByPathOnly: true });
     if (res.tracks.length) {
       rt.added++;

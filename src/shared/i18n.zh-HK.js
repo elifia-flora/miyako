@@ -5,7 +5,7 @@
  * `i18n.zh-TW.js`（台灣）+ `i18n.zh-HK.patch.js`（香港差异表）合成。
  * 改文案去改台湾那份；只有港式用词不同才往差异表里加一条。
  *
- * 生成出来是**完整**的 1353 条，不是「覆盖层」：
+ * 生成出来是**完整**的 1376 条，不是「覆盖层」：
  * 运行时不做缺键回落，就不会出现港台混排。
  */
 export const ZH_HK = {
@@ -538,6 +538,29 @@ export const ZH_HK = {
   'prefs.tabSearch': '搜尋',
   'prefs.tabEdit': '編輯',
   'prefs.tabPlay': '播放',
+  'mon.pairKeeps': '保留',
+  'mon.pairDrops': '併入',
+  'prefs.tabFile': '檔案',
+  'prefs.monitorFiles': '監控指定路徑的檔案變化',
+  'prefs.monitorFilesNote': '盯住幾個目錄，新出現的音訊自動登記。同名不同格式（flac / mp3）會被收成一條作品的音質。',
+  'prefs.openMonitor': '開啟監控設定',
+  'prefs.audioImport': '音訊匯入',
+  'prefs.audioImportNote': '同名不同格式（例如 flac 與 mp3）怎麼處理。單首可以在錄音管理裏單獨設定。',
+  'prefs.audioPolicyAll': '都登記，音質最好的作為主音質',
+  'prefs.audioPolicyHighest': '只登記最高音質，其餘檔案留在原處',
+  'rec.audioPolicy': '音質',
+  'rec.audioPolicyNote': '同名不同格式的檔案怎麼留。只影響以後匯入的，已經在庫裏的檔案不會被刪。',
+  'rec.policyFollow': '跟隨全域',
+  'rec.policyAll': '全留',
+  'rec.policyHighest': '只留最高',
+  'mon.pairsTitle': '同名不同格式',
+  'mon.pairsNote': '這些曲目在磁碟上是「同目錄、同檔名、不同格式」，現在還是兩條獨立作品。合併後它們會變成一條作品的兩個音質。',
+  'mon.pairMerge': '合併',
+  'mon.pairMergeAll': '全部合併',
+  'mon.pairMerged': '已合併 {n} 組',
+  'mon.pairSkipData': '有 {n} 組帶分析或標籤，已跳過',
+  'mon.pairFailed': '合併失敗：{name}',
+  'mon.pairNone': '沒有需要合併的曲目',
   'textMenu.copy': '複製',
   'textMenu.cut': '剪下',
   'textMenu.paste': '貼上',

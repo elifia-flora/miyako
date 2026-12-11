@@ -31,6 +31,7 @@ import {
   setLibraryRootsProvider,
 } from './import/trackjson';
 import { fileRefOf } from '../shared/recording-ref.js';
+import { mergePair, pendingPairs } from './ipc/audiomerge';
 import { foldsCase, rootCoveringDir, rootForDir, rootsWithMonitorDirs } from '../shared/roots.js';
 import { runRootsMigration } from './roots-migrate';
 import { monitorPathKey } from '../shared/monitor.js';
@@ -1951,6 +1952,31 @@ function registerIpc() {
   // 元数据面板：只读，不写库（「填入档案」走 tracks:update，保持单一写入口）
   // recId 有值 = 读那条录音版本自己的文件（元数据属于文件，不属于作品）
   ipcMain.handle('audio:tags', (_e, trackId, recId) => audioIpc.readTags(ctx(), trackId, recId ?? null));
+  /**
+   * 存量：同目录同名却还是两条独立作品的组。
+   *
+   * 监控页拿它画「同名不同格式」列表 —— 存量归拢是**用户点头**才做的动作
+   * （会软删一条作品），所以这里只读、不自动合并。
+   */
+  ipcMain.handle('audio:pairs', () => pendingPairs(handle.db));
+  ipcMain.handle('audio:merge-pair', (_e, keepTrackId, dropTrackId) => {
+    const keep = String(keepTrackId ?? '');
+    const drop = String(dropTrackId ?? '');
+    const r = mergePair(ctx(), keep, drop);
+    if (r.ok) {
+      // 被并掉的那条也要写回：它软删了，JSON 里得留下「已合并」的状态（软删不进 JSON，
+      // 所以这一句只是把 keep 的新音质清单落进档案）
+      syncTrackJson(keep);
+    }
+    return r;
+  });
+  ipcMain.handle('tracks:setAudioPolicy', (_e, trackId, policy) => {
+    const id = String(trackId ?? '');
+    const v = policy === 'all' || policy === 'highest' ? policy : null;
+    handle.db.prepare(`UPDATE track SET audio_policy = ?, updated_at = ? WHERE id = ?`).run(v, Date.now(), id);
+    syncTrackJson(id);
+    return v;
+  });
 
   /* ---- 波形缓存（磁盘层）：只存解码后的峰值金字塔，不是音频 ---- */
   ipcMain.handle('wave:get', (_e, meta) => waveIpc.waveGet(meta));

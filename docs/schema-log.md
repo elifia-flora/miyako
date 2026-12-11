@@ -2296,3 +2296,17 @@ id / name / display / 别名四种写法匹配：
 **代价**：JSON 每个版本多出十几个键；`recording` 的每个写入口都要触发 `syncTrackJson`
 （已收敛到 `normalizeOrder()` 与 `setRecordingOffset()` 两个点）。老档案由启动时的一次性
 迁移（`data/.json-v4` 标记）写回 v4。
+
+### 决定 69：015 `track.audio_policy` —— 单曲的「同名不同格式」策略
+
+**为什么**：同名 flac / mp3 的默认处理方式需要有全局默认 + 单曲覆盖。
+全局放 `config.json` 的 `audioImport.policy`（`all` / `highest`），单曲放这一列。
+
+**为什么不是布尔**：布尔表达不了「跟随全局」。用户改了全局之后，每一首都会卡在旧值上；
+而「新导入的曲子该按哪种策略」本来就没有逐首重设的理由。
+
+**形状**：`TEXT NULL`，只认 `'all'` / `'highest'`，`NULL` = 跟随全局。
+JSON 里的可选字段同名（`audioPolicy`），只在非空时写；seed 读回时只认这两个值。
+
+**写入口**：选项页的「播放 → 音频导入」（全局）与录音管理头部（单曲，`tracks:setAudioPolicy`），
+后者写完要 `syncTrackJson`。

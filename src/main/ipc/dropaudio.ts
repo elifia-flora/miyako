@@ -10,6 +10,7 @@ import {
   splitDroppedPaths,
   titleFromAudioPath,
 } from '../../shared/audiodrop.js';
+import { composeTitle, fieldsFromTags } from '../../shared/audiotitle.js';
 import { decodeLyricBytes } from '../../shared/lyrictext.js';
 import { parseLrc } from '../../shared/lrc.js';
 import { parseSrt } from '../../shared/srt.js';
@@ -180,7 +181,13 @@ export async function importDroppedAudio(
     failed: 0,
   };
 
-  const items: { path: string; hash: string | null; title: string; dupTitle: string | null }[] = [];
+  const items: {
+    path: string;
+    hash: string | null;
+    title: string;
+    dupTitle: string | null;
+    fields: ImportFields;
+  }[] = [];
   for (const raw of split.audio) {
     const abs = path.resolve(String(raw));
     let hash: string | null = null;
@@ -193,11 +200,13 @@ export async function importDroppedAudio(
     }
     const hit = findExisting(ctx.db, matchByPathOnly ? null : hash, abs);
     if (hit) backfillHash(ctx.db, hit, hash);
+    const meta = metaForFile(abs, untitled);
     items.push({
       path: abs,
       hash,
-      title: titleForFile(abs, untitled),
+      title: meta.title,
       dupTitle: hit?.title ?? null,
+      fields: meta.fields,
     });
   }
 
@@ -207,7 +216,21 @@ export async function importDroppedAudio(
   for (const group of plan.groups) {
     let track: { id: string; title: string } | null = null;
     try {
-      track = createTrack(ctx, { title: group.title || untitled || undefined });
+      /**
+       * 标题之外，把标签里读到的艺术家 / 专辑 / 作曲写进字段。
+       *
+       * 列表没有表演者列，所以「搜北村友香能不能搜到」不只靠标题 —— `performer`
+       * 本来就在搜索的覆盖范围里，写进去就多一层保险（搜「北村友香」命中 mp3 那条
+       * 即使它标题没带前缀）。第一个文件的标签说了算：同组多文件时后面的不覆盖。
+       */
+      const first = group.files[0];
+      const fields = first ? items.find((it) => it.path === first.path)?.fields : undefined;
+      track = createTrack(ctx, {
+        title: group.title || untitled || undefined,
+        performer: fields?.performer,
+        album: fields?.album,
+        composer: fields?.composer,
+      });
     } catch (err) {
       result.failed += group.files.length;
       console.error('[drop] 建作品失败：', group.title, err);
@@ -222,9 +245,12 @@ export async function importDroppedAudio(
         continue;
       }
       try {
+        const fileFields = items.find((it) => it.path === file.path)?.fields;
         const rec = saveRecording(ctx, {
           trackId: track.id,
           parentId: file.role === 'variant' ? parentId ?? undefined : undefined,
+          // 年份属于录音（track 没有这个列）：标签里读到才写，读不到留给 null
+          releaseYear: fileFields?.year ?? undefined,
           ...probePatch(file.path, file.hash),
         });
         if (file.role === 'variant') variants++;
@@ -263,19 +289,38 @@ function asPaths(v: unknown): string[] {
   return v.map((p) => String(p ?? '').trim()).filter(Boolean);
 }
 
-/** 标签里的标题优先，没有就用文件名。读不到标签不算失败。 */
-function titleForFile(abs: string, untitled: string): string {
-  const fallback = titleFromAudioPath(abs, untitled);
+/** 标签 → 标题 + 字段。读不到标签不算失败，退回文件名。 */
+type ImportFields = { performer: string; album: string; composer: string; year: number | null };
+
+function metaForFile(abs: string, untitled: string): { title: string; fields: ImportFields } {
+  const fileBase = titleFromAudioPath(abs, untitled);
   try {
     const head = readHead(abs);
     const info = probeAudioInfo(head, fileSizeOf(abs));
     const tags = readAudioTags([head], info?.format ?? null);
-    const tagged = String(tags?.standard?.title ?? '').replace(/\0/g, '').trim();
-    if (tagged) return tagged;
+    const std = tags?.standard ?? {};
+    return {
+      /**
+       * 合成而不是「标签优先、否则文件名」：同一份录音的 flac / mp3 可能一个能读到
+       * ARTIST、一个读不到，那样两条标题会一条带人名、一条不带（用户实测踩到）。
+       * 规则见 `shared/audiotitle.js`。
+       */
+      title: composeTitle({
+        tagTitle: String(std.title ?? ''),
+        tagArtist: String(std.artist ?? ''),
+        fileBase,
+        untitled,
+      }),
+      fields: fieldsFromTags(tags),
+    };
   } catch {
-    /* 标签不是登记的前提 */
+    return { title: fileBase, fields: { performer: '', album: '', composer: '', year: null } };
   }
-  return fallback;
+}
+
+/** 只关心标题的地方（预览面板）用这个 */
+function titleForFile(abs: string, untitled: string): string {
+  return metaForFile(abs, untitled).title;
 }
 
 function describeAudio(abs: string) {

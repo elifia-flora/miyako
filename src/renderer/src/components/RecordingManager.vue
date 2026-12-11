@@ -22,7 +22,46 @@ const props = defineProps<{
   recordings: any[];
   /** 默认选中的版本 id；不传就选当前默认版本 */
   initialId?: string | null;
+  /** 这一首的音质策略；null = 跟随全局 */
+  audioPolicy?: 'all' | 'highest' | null;
 }>();
+/** 音质策略的三个选项：value 为 null 表示跟随全局 */
+const policy = ref<'all' | 'highest' | null>(props.audioPolicy ?? null);
+watch(
+  () => props.audioPolicy,
+  (v) => (policy.value = v ?? null)
+);
+const policyBusy = ref(false);
+const policyOptions: { value: 'all' | 'highest' | null; key: string }[] = [
+  { value: null, key: 'rec.policyFollow' },
+  { value: 'all', key: 'rec.policyAll' },
+  { value: 'highest', key: 'rec.policyHighest' },
+];
+
+/**
+ * 改单曲策略。
+ *
+ * 它只影响**以后**导入的同名文件（`highest` = 不登记更低的音质），
+ * 已经在库里的音质文件一个都不会动 —— 所以这里不需要额外的确认框。
+ */
+async function setPolicy(v: 'all' | 'highest' | null) {
+  if (policyBusy.value || v === policy.value) return;
+  policyBusy.value = true;
+  const prev = policy.value;
+  policy.value = v;
+  try {
+    const saved = await api.tracks.setAudioPolicy(props.trackId, v);
+    policy.value = saved === 'all' || saved === 'highest' ? saved : null;
+    // 列表行上的策略徽标要跟上；文件没变，所以不强制重载音频
+    emit('changed');
+  } catch (err) {
+    policy.value = prev;
+    console.warn('[recording] 保存音质策略失败', err);
+  } finally {
+    policyBusy.value = false;
+  }
+}
+
 const emit = defineEmits<{
   close: [];
   /**
@@ -375,6 +414,20 @@ watch(
         <h3>{{ t('rec.managerTitle') }}</h3>
         <span class="faint tiny">{{ t('rec.count', { n: recordings.length }) }}</span>
         <span class="grow" />
+        <!-- 整首的设置：同名不同格式怎么留。放头部而不是每个版本里 —— 版本之间的音质关系是作品级的 -->
+        <span class="rm-policy-t" :title="t('rec.audioPolicyNote')">{{ t('rec.audioPolicy') }}</span>
+        <div class="rm-policy">
+          <button
+            v-for="opt in policyOptions"
+            :key="String(opt.value)"
+            class="chip small"
+            :class="{ on: policy === opt.value }"
+            :disabled="policyBusy"
+            @click="setPolicy(opt.value)"
+          >
+            {{ t(opt.key) }}
+          </button>
+        </div>
         <button class="chip" @click="emit('close')">{{ t('rec.close') }}</button>
       </header>
 
@@ -589,6 +642,24 @@ watch(
   box-shadow: var(--shadow);
   /* 圆角外的溢出要兜住，否则头像/输入框会从角上漏出来 */
   overflow: hidden;
+}
+
+/* 音质策略：三段选择器贴在头部右侧。窄窗口时它先收缩成小字，不挤掉关闭按钮 */
+.rm-policy-t {
+  flex: none;
+  font-size: calc(10px * var(--pf, 1));
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.rm-policy {
+  flex: none;
+  display: flex;
+  gap: 3px;
+}
+.rm-policy .chip.small {
+  height: 20px;
+  padding: 0 7px;
+  font-size: calc(10px * var(--pf, 1));
 }
 
 .rm-head {

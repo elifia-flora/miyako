@@ -576,6 +576,8 @@ function buildStandard(groups, format) {
     set('comment', findBy((k) => /^(comment|COMMENT)$/i.test(k) || /^COMM ·/.test(k)));
   }
   set('encodedBy', findBy((k) => /^TENC ·/.test(k)));
+  // 作曲：ID3 是 TCOM，Vorbis 是 COMPOSER。古典/影视配乐里它比 ARTIST 更能定位作品
+  set('composer', findBy((k) => /^(TCOM|COMPOSER|composer)$/i.test(k) || /^TCOM ·/.test(k)));
   const allItems = groups.flatMap((g) => g.items);
   set('bpm', allItems.find((i) => /MusicalTempo$/.test(i.key))?.value ?? findBy((k) => /^(TBPM|BPM)$/i.test(k)));
   /**
