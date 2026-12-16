@@ -2,13 +2,12 @@
 
 本地音乐标签库 + 和声分析网格。Electron 44（Chromium 152 / Node 24）+ Vue 3 + Vite + better-sqlite3，手写 CSS。
 
-> **内部开发版本，仍在改进中。** 当前 **v0.99**，界面、数据结构、快捷键都还可能变；
-> 现在放出来是把「一个能读、能跑、能改的仓库」先交出来，不是「可以拿来用的成品」。
+> **内部开发版本，仍在改进中。
 >
 > **随时可能有破坏性更新。** 词表结构、JSON schema、数据目录、快捷键、甚至本地存储的键名，
 > 都可能在某个版本里不兼容地改掉，而且不保证提供迁移工具。升级前先备份 `data/` 与
 > `<userData>/config.json`；要长期用就往 fork 自己的仓库里改。每次不兼容的改动都会在
-> `docs/schema-log.md` 里留一条决定记录，但「记录过」不等于「帮你迁好」。
+> `docs/schema-log.md` 里留一条决定记录。
 
 <p align="center">
   <img src="docs/images/miyako-character.jpg" width="320" alt="Miyako（みやこ）—— 项目形象">
