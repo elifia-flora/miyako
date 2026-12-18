@@ -154,12 +154,14 @@ onMounted(load);
 .roots {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  /* 12：清单与「+ 添加媒体根」是两件事，要拉开一档（原来是 8，和行距几乎一样） */
+  gap: 12px;
 }
 .root-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  /* 8：每条是「名字 + 路径 + 两个按钮」的一整行，4px 会糊成一坨（2026-12-13 用户指出） */
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;

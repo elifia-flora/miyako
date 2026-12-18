@@ -52,6 +52,7 @@ import { FACTORY_DEFAULTS } from '../shared/factory-defaults.js';
 import * as audioIpc from './ipc/audio';
 import { AUDIO_EXT } from './ipc/audio';
 import * as waveIpc from './ipc/wave';
+import * as storageIpc from './ipc/storage';
 import * as searchIpc from './ipc/search';
 import * as neteaseIpc from './ipc/netease';
 import * as mediaIpc from './ipc/media';
@@ -202,6 +203,8 @@ let wsStore: WorkspaceStore | null = null;
  * 退出时必须 dispose（`before-quit` 里调），否则句柄拖住进程。
  */
 let monitorService: MonitorService | null = null;
+/** 重建数据库期间不许并发：第二次点击只会看到 busy，不会两个流程同时删文件 */
+let dbRebuilding = false;
 let gridWin: BrowserWindow | null = null;
 /**
  * 独立时间线窗口里那条泳道侧栏的宽度与开合。
@@ -1560,13 +1563,22 @@ function registerIpc() {
    *
    * 日志放在 `userData/logs/`：它属于「这台机器上的运行痕迹」，不进 data/（那是作品内容）。
    */
-  monitorService = new MonitorService({
-    ctx: { db: handle.db, dataDir },
-    cfg: configStore!,
-    syncJson: (id) => syncTrackJson(id),
-    broadcast: (snap) => broadcast('monitor:changed', snap),
-    logDir: path.join(app.getPath('userData'), 'logs'),
-  });
+  /**
+   * 构造监控服务（不 start —— start 在全部 IPC 注册完之后）。
+   *
+   * 抽成函数是因为「重建数据库」要拿**新句柄**再造一个：`ctx.db` 是构造时捕获的对象，
+   * 换了库却不重建服务，watcher 会继续往已经关闭的连接里写，而且不报错。
+   */
+  const createMonitor = () => {
+    monitorService = new MonitorService({
+      ctx: { db: handle.db, dataDir },
+      cfg: configStore!,
+      syncJson: (id) => syncTrackJson(id),
+      broadcast: (snap) => broadcast('monitor:changed', snap),
+      logDir: path.join(app.getPath('userData'), 'logs'),
+    });
+  };
+  createMonitor();
 
   ipcMain.handle('app:meta', () => buildMeta());
   ipcMain.handle('app:open-data-dir', () => shell.openPath(dataDir));
@@ -1834,7 +1846,78 @@ function registerIpc() {
     return err ? { ok: false, path: dir } : { ok: true, path: dir };
   });
   // 建好之后按配置接回监控。放在这里而不是 registerIpc 开头：库和配置都已经就绪
-  monitorService.start();
+  monitorService!.start();
+
+  /* ---- 磁盘上的「可清理物」：渲染缓存 / 运行日志 / SQLite 重建 ----
+   *
+   * 三条共同口径：
+   *   - 只统计**逻辑大小**（和资源管理器「大小」列一致，实际占盘可能更小）；
+   *   - 全部异步 —— Code Cache 两三千个文件，同步走会卡住整个窗口；
+   *   - 清理一律走内核 / SQLite 自己的机制，不自己删缓存目录：
+   *     `Cache` 的索引和 data 块对不上，Chromium 起来会判定损坏并整盘重建，比不清更慢。
+   */
+  ipcMain.handle('storage:cache-stats', () => storageIpc.cacheStats());
+  ipcMain.handle('storage:cache-clear', () => storageIpc.cacheClear());
+  ipcMain.handle('storage:logs-stats', () => storageIpc.logsStats());
+  ipcMain.handle('storage:logs-clear', () => storageIpc.logsClear());
+  ipcMain.handle('storage:db-stats', () => storageIpc.dbStats(handle.dbPath));
+
+  /**
+   * 重建数据库 = 停监控 → 关连接 → 删文件 → 重开 → 从 JSON 重灌。
+   *
+   * 顺序不能换：先 `dispose()` 监控，否则 watcher 会在删库那一瞬往旧句柄写一行；
+   * 先关连接再删文件，否则 Windows 上文件被占用，报的是 EBUSY 而不是「重建失败」。
+   *
+   * 失败时尽量把库重新打开：宁可留一个**空库**继续跑，也不能让应用停在「连接已关闭」的状态 ——
+   * 那种状态下每次 IPC 都抛，界面看起来像整体崩了。
+   */
+  ipcMain.handle('storage:db-rebuild', async () => {
+    if (dbRebuilding) return { ok: false, busy: true };
+    dbRebuilding = true;
+    const reopen = () => {
+      handle = openDb();
+      syncVocab(handle.db, vocab);
+      createMonitor();
+      monitorService!.start();
+    };
+    try {
+      monitorService?.dispose();
+      monitorService = null;
+      handle.db.close();
+      for (const f of [handle.dbPath, `${handle.dbPath}-wal`, `${handle.dbPath}-shm`]) {
+        try {
+          fs.rmSync(f, { force: true });
+        } catch (err) {
+          throw new Error(`${path.basename(f)} 删不掉：${String(err)}`);
+        }
+      }
+      handle = openDb();
+      syncVocab(handle.db, vocab);
+      const seeded = seedFromTracks(handle.db, dataDir, vocab, true);
+      /**
+       * 把 WAL 并回主库。不做的话重灌的 226 份全躺在 WAL 里，
+       * 面板上会显示「主库 4 KB · WAL 1.4 MB」—— 看着像数据库坏了。
+       */
+      try {
+        handle.db.pragma('wal_checkpoint(TRUNCATE)');
+      } catch {
+        /* checkpoint 失败不影响数据，下次正常运行会自己做 */
+      }
+      createMonitor();
+      monitorService!.start();
+      return { ok: true, tracks: seeded.imported.length };
+    } catch (err) {
+      console.error('[db] 重建失败：', err);
+      try {
+        if (!handle.db.open) reopen();
+      } catch (again) {
+        console.error('[db] 重建失败后重开也失败：', again);
+      }
+      return { ok: false, error: String(err) };
+    } finally {
+      dbRebuilding = false;
+    }
+  });
 
   ipcMain.handle('tracks:rename', (_e, id, title) => {
     const r = tracks.renameTrack(ctx(), id, title);

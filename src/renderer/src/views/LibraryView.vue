@@ -175,7 +175,7 @@ function scoreTerms(query: string): any[] {
   return scored.sort((a, b) => a.score - b.score || a.order - b.order).map((x) => x.term);
 }
 
-/** 光标处的模板变量候选（`c` / `%c` / `Cp` → `%Composer}`）；`n` 是还能放几条 */
+/** 光标处的模板变量候选（`c` / `%c` / `Cp` → `%{Composer}`）；`n` 是还能放几条 */
 function variableSugs(n: number): Sug[] {
   if (n <= 0) return [];
   return suggestVariables(draft.value, draftCaret.value, n).map((item) => ({ kind: 'var' as const, item }));

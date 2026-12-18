@@ -19,23 +19,23 @@ export const BUILTIN_PRESETS: TitlePreset[] = [
     id: 'builtin:for_Classical_Opus',
     name: 'for_Classical_Opus',
     scope: 'title',
-    template: '%Composer} - %form} %Number of the form} in %Key}, %Opus Number}',
+    template: '%{Composer} - %{form} %{Number of the form} in %{Key}, %{Opus Number}',
     builtin: true,
   },
   {
     id: 'builtin:default_movement',
     name: 'default_movement',
     scope: 'movement',
-    template: '%Movement Number} %Sub-Type} - %Tempo Term}',
+    template: '%{Movement Number} %{Sub-Type} - %{Tempo Term}',
     builtin: true,
   },
 ];
 
 const STORE_KEY = 'ma-title-presets';
 
-/** 旧变量名 → 新名字。旧预设还能用，但界面上统一显示 %Sub-Type}。 */
+/** 旧变量名 → 新名字。旧预设还能用，统一显示成 `%{Sub-Type}`（顺手换成新语法的一处）。 */
 function canonicalTemplate(text: string): string {
-  return String(text ?? '').replace(/%sub[\s_-]*form}/gi, '%Sub-Type}');
+  return String(text ?? '').replace(/%\{?\s*sub[\s_-]*form\s*\}?/gi, '%{Sub-Type}');
 }
 
 function readUser(): TitlePreset[] {

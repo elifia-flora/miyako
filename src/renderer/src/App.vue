@@ -41,6 +41,7 @@ import RecordingManager from './components/RecordingManager.vue';
 import MonitorDirs from './components/MonitorDirs.vue';
 import MediaRoots from './components/MediaRoots.vue';
 import TextContextMenu from './components/TextContextMenu.vue';
+import PurgeDialog from './components/PurgeDialog.vue';
 import { showPath } from './paths';
 import AudioMetaDialog from './components/AudioMetaDialog.vue';
 import MetaApplyDialog from './components/MetaApplyDialog.vue';
@@ -889,6 +890,62 @@ function measureSideMinW() {
   // 注意：**不写 leftW**。下限只在 `leftShown` 里生效，用户的宽度原样留着（见 leftShown 注释）。
 }
 
+/**
+ * 选项面板导航需要的额外宽度（2026-12-13）。
+ *
+ * 主界面左栏早就会按语言撑开，选项页的 `.s-nav` 却写死 232px —— 英文下
+ * 「Watch Folders For Changes」这类标签只能被省略号切掉，用户看到的是一行残缺的字。
+ *
+ * 量法和 `measureSideMinW` 同一套：canvas 量**完整**文字（不受 ellipsis 影响），
+ * 加上元素给的左右留白，就是这一行真正需要的宽度。
+ *
+ * 结果只记成 `--prefs-grow`（超出 232 的那部分），由 CSS 同时加宽面板并整体左移一半 ——
+ * 于是**右缘不动、左缘向左长**，右侧内容区的位置与宽度都不变，切语言时内容不会跳。
+ *
+ * 上限 80px：再宽下去，1366 宽的屏上内容区会被压到 480px 以下。
+ */
+const PREFS_NAV_BASE = 232;
+const PREFS_NAV_GROW_MAX = 80;
+const prefsNavGrow = ref(0);
+
+function measurePrefsNav() {
+  const nav = document.querySelector<HTMLElement>('.settings .s-nav');
+  if (!nav) return;
+  const box = nav.getBoundingClientRect();
+  if (box.width < 2) return; // 面板没挂上 / 还没布局
+  const em = parseFloat(getComputedStyle(nav).fontSize) || 11.5;
+  const ctx = document.createElement('canvas').getContext('2d');
+  if (!ctx) return;
+
+  let widest = 0;
+  for (const el of nav.querySelectorAll<HTMLElement>('.side-label, .side-title')) {
+    const runs = textRuns(el);
+    if (!runs.length) continue;
+    let textW = 0;
+    for (const run of runs) {
+      ctx.font = run.font;
+      try {
+        (ctx as unknown as { letterSpacing: string }).letterSpacing = run.spacing;
+      } catch {
+        /* 老 Chromium 没有这个属性 */
+      }
+      textW += ctx.measureText(run.text).width;
+    }
+    const cs = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    /* 与 measureSideMinW 同理：`.side-label` 是 flex:1 撑满的，左右留白不随文字变，
+       所以加宽之后量出来的仍是同一个数（不会越量越宽、来回振荡）。 */
+    const leftRoom = r.left - box.left + (parseFloat(cs.paddingLeft) || 0);
+    const rightRoom = box.right - r.right + (parseFloat(cs.paddingRight) || 0);
+    widest = Math.max(widest, leftRoom + textW + rightRoom);
+  }
+  if (widest <= 0) return;
+
+  /* 余量取 em*2：和主界面同一个口径。em*1.2 时中文长标签仍会差一两个字被省略号切 */
+  const need = Math.ceil(widest + em * 2);
+  prefsNavGrow.value = Math.max(0, Math.min(PREFS_NAV_GROW_MAX, need - PREFS_NAV_BASE));
+}
+
 /** 拖动到最小宽度之后再往内拖多少像素，就认定「要收起」 */
 const COLLAPSE_PULL = 32;
 /** 边缘块上按下后，位移小于这个值就算「点击」而不是「拖动」 */
@@ -1261,14 +1318,26 @@ const PREF_TREE = [
   },
   {
     /**
-     * 「文件」：和磁盘打交道的设置（目前只有监控目录）。
+     * 「文件」：和磁盘打交道的设置。
      *
-     * 单独一组而不是塞进「播放」：监控目录决定「库里有什么」，不是「怎么播」。
-     * 这里只放一个入口 —— 真正的设置全在监控窗口里，选项页不重复实现一遍。
+     * 2026-12-12 按用户口径把「音频导入 / 媒体根 / 波形峰值缓存」从「播放」搬过来，
+     * 并补上「渲染缓存 / SQLite 数据库 / 运行日志」—— 判据只有一条：
+     * **这几项决定磁盘上有什么、占多少，不决定「怎么播」**。
+     *
+     * 顺序 = 从「源」到「派生物」：监控目录 → 导入策略 → 路径基准（媒体根）
+     * → 波形峰值 → 渲染缓存 → 数据库索引 → 运行日志。
      */
     id: 'file',
     label: 'prefs.tabFile',
-    children: [{ id: 'file-monitor', label: 'prefs.monitorFiles' }],
+    children: [
+      { id: 'file-monitor', label: 'prefs.monitorFiles' },
+      { id: 'file-import', label: 'prefs.audioImport' },
+      { id: 'file-roots', label: 'prefs.mediaRoots' },
+      { id: 'file-wave', label: 'prefs.waveCache' },
+      { id: 'file-render', label: 'prefs.renderCache' },
+      { id: 'file-db', label: 'prefs.db' },
+      { id: 'file-logs', label: 'prefs.logs' },
+    ],
   },
   {
     id: 'search',
@@ -1292,9 +1361,6 @@ const PREF_TREE = [
     children: [
       { id: 'play-step', label: 'prefs.step' },
       { id: 'play-click', label: 'prefs.versionClick' },
-      { id: 'play-wave', label: 'prefs.waveCache' },
-      { id: 'play-import', label: 'prefs.audioImport' },
-      { id: 'play-roots', label: 'prefs.mediaRoots' },
     ],
   },
   {
@@ -1516,11 +1582,16 @@ async function closePrefs() {
   showPrefs.value = false;
 }
 
-/** 开发侧栏：打开选项并滚到末尾的默认值配置。面板是 v-if，要等滚容器挂上。 */
-async function openFactoryPrefs() {
+/** 打开选项并滚到某一节。面板是 v-if，要等滚容器挂上再滚。 */
+async function openPrefsAt(id: string) {
   showPrefs.value = true;
   await nextTick();
-  scrollPrefsTo('factory');
+  scrollPrefsTo(id);
+}
+
+/** 开发侧栏：打开选项并滚到末尾的默认值配置 */
+function openFactoryPrefs() {
+  return openPrefsAt('factory');
 }
 
 function scrollPrefsTo(id: string) {
@@ -1649,8 +1720,11 @@ function onPrefsFindInput(ev: Event) {
  *
  * 上限是**每一层各自**的预算（内存、磁盘），因为两层的成本不同：
  * 内存贵在占用、磁盘贵在容量，合成一个池子反而说不清「关掉到底省了什么」。
+ *
+ * 档位到 512：单份峰值 1–3MB，512 是一百多首的量级；再大就该考虑「是不是该关掉」
+ * 而不是「再多给点」—— 波形是能重新算的，没必要跟音频本体抢空间。
  */
-const WAVE_LIMITS = [0, 32, 64, 128, 256];
+const WAVE_LIMITS = [0, 32, 64, 128, 256, 512];
 const waveLimit = ref<number>(readLimitMb());
 const waveUse = ref<any>({ memItems: 0, memBytes: 0, diskFiles: 0, diskBytes: 0 });
 
@@ -1683,11 +1757,158 @@ async function clearWave() {
   message.value = { key: 'msg.waveCleared', vars: { n } };
   void refreshWaveUse();
 }
+
+/* ---- 渲染缓存 / SQLite / 运行日志 ----
+ *
+ * 三者都是「删了不丢作品」，但代价依次变重。界面不设限额、不做自动清理：
+ *  - Chromium 缓存有 TTL 与水位驱逐，实测稳定在几百 MB（90 天以上的条目一个都没有）；
+ *  - 日志是排障的唯一线索，越少越好地删；
+ *  - 数据库是运行期依赖，删了要付一次全量重建。
+ * 所以这里只做「看清 + 手动清」，每个动作都要过一道不建议删的确认。
+ */
+const renderUse = ref<any>({ totalBytes: 0, httpBytes: 0, codeBytes: 0, codeFiles: 0 });
+const dbUse = ref<any>({ mainBytes: 0, walBytes: 0, totalBytes: 0, path: '' });
+const logUse = ref<any>({ files: 0, bytes: 0 });
+/** 渲染缓存要 walk 两个目录（几千个文件），<1s 但足以看到「0 B」闪一下 */
+const storagePending = ref(true);
+
+/** 字节 → 人看的单位。GB 级保留一位小数（0.6 GB），MB 取整 —— 面板上不需要 3 位小数 */
+function fmtSize(bytes: number) {
+  const b = Math.max(0, Number(bytes) || 0);
+  if (b >= 1024 ** 3) return `${(b / 1024 ** 3).toFixed(1)} GB`;
+  if (b >= 1024 ** 2) return `${Math.round(b / 1024 ** 2)} MB`;
+  if (b >= 1024) return `${Math.round(b / 1024)} KB`;
+  return `${Math.round(b)} B`;
+}
+const renderUseText = computed(() =>
+  storagePending.value
+    ? t('prefs.statPending')
+    : t('prefs.renderUse', { size: fmtSize(renderUse.value.totalBytes) })
+);
+const dbUseText = computed(() =>
+  t('prefs.dbUse', { size: fmtSize(dbUse.value.mainBytes), wal: fmtSize(dbUse.value.walBytes) })
+);
+const logUseText = computed(() =>
+  t('prefs.logsUse', { n: logUse.value.files, size: fmtSize(logUse.value.bytes) })
+);
+
+async function refreshStorageUse() {
+  storagePending.value = true;
+  try {
+    const [c, d, l] = await Promise.all([
+      api?.storage?.cacheStats?.(),
+      api?.storage?.dbStats?.(),
+      api?.storage?.logsStats?.(),
+    ]);
+    if (c) renderUse.value = c;
+    if (d) dbUse.value = d;
+    if (l) logUse.value = l;
+  } catch {
+    /* 统计失败不该挡住设置面板 */
+  } finally {
+    storagePending.value = false;
+  }
+}
+
+/** 弹窗对象：三处只有文案不同，结构一致 */
+type PurgeKind = 'render' | 'db' | 'logs';
+const purge = ref<PurgeKind | null>(null);
+const purgeBusy = ref(false);
+const purgeError = ref('');
+
+const purgeView = computed(() => {
+  const kind = purge.value;
+  if (!kind) return null;
+  if (kind === 'render') {
+    return {
+      title: t('purge.renderTitle'),
+      warn: t('purge.renderWarn'),
+      warnTone: 'danger' as const,
+      reasons: [t('purge.renderWhy1'), t('purge.renderWhy2'), t('purge.renderWhy3')],
+      note: t('purge.renderNote', { size: fmtSize(renderUse.value.totalBytes) }),
+      ok: t('purge.renderOk'),
+      meme: true,
+    };
+  }
+  if (kind === 'db') {
+    return {
+      title: t('purge.dbTitle'),
+      warn: t('purge.dbWarn'),
+      warnTone: 'warn' as const,
+      reasons: [t('purge.dbWhy1'), t('purge.dbWhy2'), t('purge.dbWhy3')],
+      /* 不给 note：占用数字在区块里已经写着（主库 / WAL），弹窗里再报一遍是噪音 */
+      ok: t('purge.dbOk'),
+      meme: false,
+    };
+  }
+  return {
+    title: t('purge.logsTitle'),
+    warn: t('purge.logsWarn'),
+    warnTone: 'danger' as const,
+    reasons: [t('purge.logsWhy1'), t('purge.logsWhy2')],
+    note: t('purge.logsNote', { n: logUse.value.files, size: fmtSize(logUse.value.bytes) }),
+    ok: t('purge.logsOk'),
+    meme: false,
+  };
+});
+
+function askPurge(kind: PurgeKind) {
+  purgeError.value = '';
+  purge.value = kind;
+  /* 弹窗里的「当前占用」必须现测：面板可能已经开了半小时，Chromium 自己也整理过 */
+  void refreshStorageUse();
+}
+function closePurge() {
+  if (purgeBusy.value) return;
+  purge.value = null;
+  purgeError.value = '';
+}
+
+async function doPurge() {
+  const kind = purge.value;
+  if (!kind || purgeBusy.value) return;
+  purgeBusy.value = true;
+  purgeError.value = '';
+  try {
+    if (kind === 'render') {
+      const r = await api.storage.cacheClear();
+      message.value = { key: r?.ok === false ? 'msg.purgePartial' : 'msg.renderCleared' };
+      purge.value = null;
+    } else if (kind === 'logs') {
+      const r = await api.storage.logsClear();
+      message.value = { key: 'msg.logsCleared', vars: { n: r?.removed ?? 0 } };
+      purge.value = null;
+    } else {
+      const r = await api.storage.dbRebuild();
+      if (!r?.ok) {
+        purgeError.value = r?.busy ? t('msg.purgeBusy') : t('msg.purgeFailed', { note: r?.error ?? '' });
+        return;
+      }
+      message.value = { key: 'msg.dbRebuilt', vars: { n: r.tracks ?? 0 } };
+      purge.value = null;
+      /* 库换了句柄，内部 id 可能重排：整窗重载是最省事、也最不会留下悬空引用的做法 */
+      window.setTimeout(() => window.location.reload(), 900);
+    }
+    await refreshStorageUse();
+  } catch (err) {
+    purgeError.value = t('msg.purgeFailed', { note: String(err) });
+  } finally {
+    purgeBusy.value = false;
+  }
+}
+
 /* 打开选项面板时刷新一次占用：数字必须是「现在的」，不能是上次关面板时的 */
 watch(showPrefs, (v) => {
   if (v) {
     void refreshWaveUse();
-    void nextTick(snapSideRails);
+    void refreshStorageUse();
+    void nextTick(() => {
+      snapSideRails();
+      /* 导航宽度按当前语言量一遍。量两次的理由和主界面一样：首帧时自定义字体
+         可能还没到，量到的是回退字体的宽度 —— 等 `fonts.ready` 才是真值。 */
+      measurePrefsNav();
+      void document.fonts.ready.then(measurePrefsNav).catch(() => undefined);
+    });
   }
   else {
     prefsFind.value = '';
@@ -2527,6 +2748,9 @@ const menus = computed<any[]>(() => {
         { label: t('menu.file.importFiles'), action: 'import-files' },
         { label: t('menu.file.importFolder'), action: 'import-folder' },
         { label: t('menu.file.monitorDirs'), action: 'monitor-dirs' },
+        /* 媒体根和监控目录同族（都是「文件在哪」），所以紧挨着放。
+           它没有独立窗口，动作是「打开选项并滚到那一节」。 */
+        { label: t('menu.file.mediaRoots'), action: 'media-roots' },
         { separator: true },
         { label: t('menu.file.register'), accel: 'Ctrl+R', action: 'register' },
         /* 删除只是「归档」（文件进 data/tracks/.archive），彻底删除在「维护」里。
@@ -3158,6 +3382,8 @@ async function onMenuAction(name: string) {
     case 'monitor-dirs':
       showMonitor.value = true;
       return;
+    case 'media-roots':
+      return void openPrefsAt('file-roots');
     case 'open-data':
       return api.openDataDir();
     case 'quit':
@@ -4325,7 +4551,7 @@ async function refreshFieldSug() {
     /*
      * 标题补全有两类，顺序就是优先级：
      *   1. 预设（`for_Classical_Opus`）—— 整条替换，用户敲的就是它的名字；
-     *   2. 模板变量（`c` / `%c` / `Cp` → `%Composer}`）—— 插在光标处。
+     *   2. 模板变量（`c` / `%c` / `Cp` → `%{Composer}`）—— 插在光标处。
      */
     const vars = suggestVariables(editDraft.value, fieldCaret.value, 6).map((item) => ({
       id: `var:${item.key}`,
@@ -5409,7 +5635,13 @@ onMounted(async () => {
  *   - 切语言 → 最长的那条文案换了（中英的最宽项根本不是同一条）
  *   - 从收起展开 → 收起时容器宽度是 0，量不出任何东西，只能等展开后再量
  */
-watch(locale, () => void nextTick(measureSideMinW));
+watch(locale, () =>
+  void nextTick(() => {
+    measureSideMinW();
+    /* 选项面板开着时切语言：导航标签整批换词，宽度要跟着重算 */
+    if (showPrefs.value) measurePrefsNav();
+  })
+);
 watch(leftCollapsed, (v) => {
   if (!v) void nextTick(measureSideMinW);
 });
@@ -7067,7 +7299,7 @@ onBeforeUnmount(() => {
 
     <!-- 首选项 -->
     <div v-if="showPrefs" class="modal-mask" @click.self="closePrefs">
-      <div class="modal settings">
+      <div class="modal settings" :style="{ '--prefs-grow': prefsNavGrow + 'px' }">
         <div class="s-head">
           <h3>{{ t('prefs.title') }}</h3>
           <button class="chip" @click="closePrefs">{{ t('prefs.close') }}</button>
@@ -7116,6 +7348,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="side-i"
                   :class="{ on: prefsTab === c.id }"
+                  :data-pref="c.id"
                   @click="scrollPrefsTo(c.id)"
                 >
                   <span class="side-label">{{ t(c.label) }}</span>
@@ -7446,6 +7679,103 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
+        <div class="s-sec" data-group="file" data-sec="file-import">
+          <div class="s-h">{{ t('prefs.audioImport') }}</div>
+          <p class="faint tiny">{{ t('prefs.audioImportNote') }}</p>
+          <label class="pref-row">
+            <input
+              type="radio"
+              name="audio-policy"
+              value="all"
+              v-model="audioPolicy"
+              data-field="audioPolicyAll"
+              :disabled="configBusy"
+              @change="saveAudioPolicy"
+            />
+            {{ t('prefs.audioPolicyAll') }}
+          </label>
+          <label class="pref-row">
+            <input
+              type="radio"
+              name="audio-policy"
+              value="highest"
+              v-model="audioPolicy"
+              data-field="audioPolicyHighest"
+              :disabled="configBusy"
+              @change="saveAudioPolicy"
+            />
+            {{ t('prefs.audioPolicyHighest') }}
+          </label>
+        </div>
+
+        <div class="s-sec" data-group="file" data-sec="file-roots">
+          <div class="s-h">{{ t('prefs.mediaRoots') }}</div>
+          <p class="faint tiny">{{ t('prefs.mediaRootsNote') }}</p>
+          <MediaRoots />
+        </div>
+
+        <div class="s-sec" data-group="file" data-sec="file-wave">
+          <div class="s-h">{{ t('prefs.waveCache') }}</div>
+          <p class="faint tiny">{{ t('prefs.waveCacheNote') }}</p>
+          <div class="zoom-row">
+            <button
+              v-for="mb in WAVE_LIMITS"
+              :key="mb"
+              class="chip"
+              :class="{ on: waveLimit === mb }"
+              @click="applyWaveLimit(mb)"
+            >
+              {{ mb === 0 ? t('prefs.waveOff') : mb + ' MB' }}
+            </button>
+          </div>
+          <div class="pref-row-group" style="margin-top: 6px">
+            <span class="faint tiny">{{ waveUseText }}</span>
+            <span class="grow" />
+            <button class="chip" :disabled="!waveUse.memItems && !waveUse.diskFiles" @click="clearWave()">
+              {{ t('prefs.waveClear') }}
+            </button>
+          </div>
+        </div>
+
+        <div class="s-sec" data-group="file" data-sec="file-render">
+          <div class="s-h">{{ t('prefs.renderCache') }}</div>
+          <p class="faint tiny">{{ t('prefs.renderCacheNote') }}</p>
+          <div class="pref-row-group" style="margin-top: 6px">
+            <span class="faint tiny">{{ renderUseText }}</span>
+            <span class="grow" />
+            <button class="chip" :disabled="!renderUse.totalBytes" @click="askPurge('render')">
+              {{ t('prefs.renderClear') }}
+            </button>
+          </div>
+        </div>
+
+        <div class="s-sec" data-group="file" data-sec="file-db">
+          <div class="s-h">{{ t('prefs.db') }}</div>
+          <p class="faint tiny">{{ t('prefs.dbNote') }}</p>
+          <div class="pref-row-group" style="margin-top: 6px">
+            <span class="faint tiny">{{ dbUseText }}</span>
+            <span class="grow" />
+            <button class="chip" :disabled="purgeBusy" @click="askPurge('db')">
+              {{ t('prefs.dbRebuild') }}
+            </button>
+          </div>
+        </div>
+
+        <div class="s-sec" data-group="file" data-sec="file-logs">
+          <div class="s-h">{{ t('prefs.logs') }}</div>
+          <p class="faint tiny">{{ t('prefs.logsNote') }}</p>
+          <div class="pref-row-group" style="margin-top: 6px">
+            <span class="faint tiny">{{ logUseText }}</span>
+            <span class="grow" />
+            <button class="chip" style="margin-right: 6px" @click="api.monitor.openLogDir()">
+              {{ t('prefs.logsOpen') }}
+            </button>
+            <button class="chip" :disabled="!logUse.files" @click="askPurge('logs')">
+              {{ t('prefs.logsClear') }}
+            </button>
+          </div>
+        </div>
+
         <div class="s-sec" data-group="search" data-sec="search-scope">
           <div class="s-h">{{ t('prefs.search') }}</div>
           <p class="faint tiny">{{ t('prefs.searchNote') }}</p>
@@ -7630,7 +7960,9 @@ onBeforeUnmount(() => {
             <div class="tpl-vars">
               <span class="faint tiny">{{ t('prefs.templateVars') }}</span>
               <span v-for="v in TEMPLATE_VARIABLES" :key="v.key" class="tpl-var">
-                <b>%{{ v.name }}}</b>
+                <!-- 拼字符串而不是直接写 `%{` + 插值：两种花括号连着写，Vue 模板会把 `{{{`
+                     当成插值的开头，解析出一个无效表达式 -->
+                <b>{{ '%{' + v.name + '}' }}</b>
                 <em>{{ legendText(v) }}</em>
               </span>
             </div>
@@ -7755,64 +8087,6 @@ onBeforeUnmount(() => {
               {{ t(m.key) }}
             </button>
           </div>
-        </div>
-
-        <div class="s-sec" data-group="play" data-sec="play-wave">
-          <div class="s-h">{{ t('prefs.waveCache') }}</div>
-          <p class="faint tiny">{{ t('prefs.waveCacheNote') }}</p>
-          <div class="zoom-row">
-            <button
-              v-for="mb in WAVE_LIMITS"
-              :key="mb"
-              class="chip"
-              :class="{ on: waveLimit === mb }"
-              @click="applyWaveLimit(mb)"
-            >
-              {{ mb === 0 ? t('prefs.waveOff') : mb + ' MB' }}
-            </button>
-          </div>
-          <div class="pref-row-group" style="margin-top: 6px">
-            <span class="faint tiny">{{ waveUseText }}</span>
-            <span class="grow" />
-            <button class="chip" :disabled="!waveUse.memItems && !waveUse.diskFiles" @click="clearWave()">
-              {{ t('prefs.waveClear') }}
-            </button>
-          </div>
-        </div>
-
-        <div class="s-sec" data-group="play" data-sec="play-import">
-          <div class="s-h">{{ t('prefs.audioImport') }}</div>
-          <p class="faint tiny">{{ t('prefs.audioImportNote') }}</p>
-          <label class="pref-row">
-            <input
-              type="radio"
-              name="audio-policy"
-              value="all"
-              v-model="audioPolicy"
-              data-field="audioPolicyAll"
-              :disabled="configBusy"
-              @change="saveAudioPolicy"
-            />
-            {{ t('prefs.audioPolicyAll') }}
-          </label>
-          <label class="pref-row">
-            <input
-              type="radio"
-              name="audio-policy"
-              value="highest"
-              v-model="audioPolicy"
-              data-field="audioPolicyHighest"
-              :disabled="configBusy"
-              @change="saveAudioPolicy"
-            />
-            {{ t('prefs.audioPolicyHighest') }}
-          </label>
-        </div>
-
-        <div class="s-sec" data-group="play" data-sec="play-roots">
-          <div class="s-h">{{ t('prefs.mediaRoots') }}</div>
-          <p class="faint tiny">{{ t('prefs.mediaRootsNote') }}</p>
-          <MediaRoots />
         </div>
 
         <div class="s-sec" data-group="win" data-sec="win-child">
@@ -8040,6 +8314,22 @@ onBeforeUnmount(() => {
   </div>
 
   <TextContextMenu />
+
+  <!-- 破坏性确认：遮罩很淡，选项面板要一直看得见 —— 用户得确认自己没被「踢出」设置页 -->
+  <PurgeDialog
+    v-if="purgeView"
+    :title="purgeView.title"
+    :warn="purgeView.warn"
+    :warn-tone="purgeView.warnTone"
+    :reasons="purgeView.reasons"
+    :note="purgeView.note"
+    :meme="purgeView.meme"
+    :ok="purgeView.ok"
+    :busy="purgeBusy"
+    :error="purgeError"
+    @confirm="doPurge"
+    @cancel="closePurge"
+  />
 
   <!-- ⓘ 的说明气泡：挂在 body 上，`.detail` 的 overflow 与左侧树的层叠都管不到它。
        位置由 openMeterTip 现算（fixed），开合由 v-if 控制 —— 没有过渡，悬停立刻出现。
@@ -8310,6 +8600,30 @@ body.resizing .vsplit::after { opacity: 0.9; }
   padding: 10px var(--side-inset-r) 4px var(--side-inset-l);
   font-size: calc(10px * var(--pf, 1)); letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--text-faint);
+}
+/*
+ * 英文的侧边导航改 Title Case（每个词首字母大写，像 "Attention Is All You Need"）。
+ *
+ * 原来 `.side-h` 整段 uppercase（FILE / SEARCH / WATCH FOLDERS…），读起来像标签；
+ * 用户 2026-12-12 要的是论文标题那种形态，于是英文下把分组名与子项一起改成 capitalize。
+ *
+ * `capitalize` 只把每个词的**第一个字符**变大写、其余原样 ——
+ * 所以 MP3 / FLAC / SQLite 这类大小写敏感的写法不会被改坏；
+ * 中文与日文没有大小写，这条对它们空转（不必再套语言判断，写了只是把意图写明）。
+ * `.side-name`（用户起的播放列表名）刻意不在列：用户数据不归样式管。
+ */
+:root[lang^="en"] .side-h,
+:root[lang^="en"] .side-label {
+  text-transform: capitalize;
+}
+/*
+ * 豁免：含文件名的标签不能 capitalize。
+ * `capitalize` 按「词」切，Chrome 把 `.` 也当词界 → "config.json" 会变成 "Config.Json"，
+ * 那是文件名，不是散文。这条按 `data-pref` 精确点名，别扩散成「含点的都豁免」——
+ * 以后有新的含文件名的项，照这条加一行就是了。
+ */
+:root[lang^="en"] .s-nav [data-pref="win-config"] .side-label {
+  text-transform: none;
 }
 /* 标题整行是折叠开关。造型照 Obsidian：chevron 在文字左侧 */
 .side-toggle {
@@ -9127,7 +9441,19 @@ html[lang='en'] .k::after { content: ': '; }
 /* 设置面板：左边一棵和主侧栏同一套缩进的树 + 右边滚动区。
    左内边距必须是 0。树的位置只认 --side-inset-l / -r；
    弹窗原来的 16px 会再垫一层，选项树就比主侧栏更靠里。标题自己留那 16px。 */
-.settings { width: 760px; max-width: calc(100vw - 48px); overflow: hidden; padding-left: 0; }
+/*
+ * 面板宽度 = 760 + 导航多需要的部分，并整体左移一半：
+ * 右缘不动、左缘向左长，右侧内容区的位置和宽度都不变（切语言时内容不跳）。
+ * `--prefs-grow` 由 `measurePrefsNav()` 算出，默认 0，所以没量到时就是原样 760。
+ */
+.settings {
+  width: calc(760px + var(--prefs-grow, 0px));
+  position: relative;
+  left: calc(var(--prefs-grow, 0px) / -2);
+  max-width: calc(100vw - 48px);
+  overflow: hidden;
+  padding-left: 0;
+}
 .settings > .s-head { padding-left: 16px; }
 /* ---- 标题模板预设：名字 + 作用域 + 一行高亮模板；编辑器在下方 ----
    字体只有一份：`--tpl-font`（选项 → 外观）。预设列表、模板编辑器、候选预览
@@ -9195,7 +9521,8 @@ html[lang='en'] .k::after { content: ': '; }
 .tpl-var em { font-style: normal; }
 .s-body { display: flex; gap: 12px; min-height: 0; }
 .s-nav {
-  flex: 0 0 232px;
+  /* 232 是基线；英文长标签会由 `measurePrefsNav()` 加上一截（上限 +80） */
+  flex: 0 0 calc(232px + var(--prefs-grow, 0px));
   max-height: 62vh;
   display: flex;
   flex-direction: column;
@@ -9574,12 +9901,23 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
   font-size: calc(12px * var(--pf, 1));
   line-height: 1.3;
 }
-.drop-radio input[type="radio"] {
+/*
+ * 单选按钮：**全局只有这一套**（原来是 `.drop-radio` 私有，选项页的「音频导入」
+ * 因此露着 Chromium 默认蓝 —— 2026-12-13 用户指出）。
+ *
+ * 和复选框同一个思路：`appearance: none` 之后自己画。为什么不用 `accent-color`：
+ * 它只改「点」的颜色，外圈边框、圆角、底色仍是系统画的，深色底下依旧是那个系统蓝。
+ *
+ * 尺寸 14px / 内点 6px 是从拖放弹窗那套原样搬过来的，别在两处各调一个值 ——
+ * 一旦分叉，同一个界面里会出现两种大小的单选框。
+ */
+input[type="radio"] {
   appearance: none;
   -webkit-appearance: none;
   width: 14px;
   height: 14px;
   margin: 0;
+  /* tokens.css 给所有 input 设了 padding（文本框用的），不清掉会被顶大 */
   padding: 0;
   flex: none;
   border-radius: 50%;
@@ -9587,21 +9925,21 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
   background: transparent;
   display: grid;
   place-content: center;
+  cursor: pointer;
 }
-.drop-radio input[type="radio"]::after {
+input[type="radio"]::after {
   content: '';
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: transparent;
 }
-.drop-radio input[type="radio"]:checked {
-  border-color: var(--accent);
-}
-.drop-radio input[type="radio"]:checked::after { background: var(--accent); }
+input[type="radio"]:checked { border-color: var(--accent); }
+input[type="radio"]:checked::after { background: var(--accent); }
 /* 下面的非 scoped 样式才藏得住 #slim-layer */
-.drop-radio input[type="radio"]:focus-visible {
+input[type="radio"]:focus-visible {
   box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.35);
+  outline: none;
 }
 </style>
 

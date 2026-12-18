@@ -287,6 +287,21 @@ const api = {
     clear: () => invoke('wave:clear'),
   },
   /**
+   * 磁盘上的可清理物（选项 → 文件）。
+   *
+   * `cache` 是 Chromium 的渲染缓存（HTTP 缓存 + Code Cache），`logs` 是运行日志，
+   * `db` 是 SQLite 索引。三者的共同点是「删了不会丢作品」，区别是代价：
+   * 缓存删了下次重编译（一次性慢），日志删了少一条排障线索，数据库删了要全量重建。
+   */
+  storage: {
+    cacheStats: () => invoke('storage:cache-stats'),
+    cacheClear: () => invoke('storage:cache-clear'),
+    logsStats: () => invoke('storage:logs-stats'),
+    logsClear: () => invoke('storage:logs-clear'),
+    dbStats: () => invoke('storage:db-stats'),
+    dbRebuild: () => invoke('storage:db-rebuild'),
+  },
+  /**
    * 录音制品：同一部作品的不同录音版本。
    * 演奏家 / 乐团 / 指挥 / 混音 / 母带 / 发行年都在这一层，
    * 因为它们逐版本不同；作曲家、时期、编制留在作品层。
