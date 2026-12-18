@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * MediaRoots — 选项页里的「媒体根」清单。
+ * MediaRoots — 选项页里的「媒体路径根」清单。
  *
  * 它决定 JSON 里录音的 `file` 引用怎么写（见 shared/recording-ref.js）：
  * 落在某个根下的音频写成「根 id + 相对路径」，换机器后把根指到新位置，

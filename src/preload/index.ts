@@ -54,7 +54,7 @@ const api = {
     pickAudioFiles: () => invoke('dialog:pick-audio'),
     /** 扫出这个目录里库里还没有的音频；recursive 由界面复选框决定 */
     pickAudioFolder: (recursive: boolean) => invoke('dialog:pick-audio-folder', recursive),
-    /** 选一个目录（媒体根）。只回路径，不写配置 */
+    /** 选一个目录（媒体路径根）。只回路径，不写配置 */
     pickDirectory: () => invoke('dialog:pick-directory'),
   },
   /**

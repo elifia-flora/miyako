@@ -2286,7 +2286,7 @@ id / name / display / 别名四种写法匹配：
 "file": { "kind": "root", "root": "music", "rel": "专辑/x.flac" }
 ```
 
-三种形态：`root`（媒体根 id + 相对路径，可移植）/ `inData`（`data/` 内的收录副本）/
+三种形态：`root`（媒体路径根 id + 相对路径，可移植）/ `inData`（`data/` 内的收录副本）/
 `abs`（哪个根都不在时的兜底，界面标「仅本机」）。`timeline.audioPath` 与
 `timeline.audioOffsetMs` 保留为「主录音」的兼容镜像，老版本仍能读。
 

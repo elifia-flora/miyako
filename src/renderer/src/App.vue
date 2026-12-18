@@ -1264,11 +1264,11 @@ const PREF_TREE = [
     /**
      * 「文件」：和磁盘打交道的设置。
      *
-     * 2026-12-12 按用户口径把「音频导入 / 媒体根 / 波形峰值缓存」从「播放」搬过来，
+     * 2026-12-12 按用户口径把「音频导入 / 媒体路径根 / 波形峰值缓存」从「播放」搬过来，
      * 并补上「渲染缓存 / SQLite 数据库 / 运行日志」—— 判据只有一条：
      * **这几项决定磁盘上有什么、占多少，不决定「怎么播」**。
      *
-     * 顺序 = 从「源」到「派生物」：监控目录 → 导入策略 → 路径基准（媒体根）
+     * 顺序 = 从「源」到「派生物」：监控目录 → 导入策略 → 路径基准（媒体路径根）
      * → 波形峰值 → 渲染缓存 → 数据库索引 → 运行日志。
      */
     id: 'file',
@@ -1539,6 +1539,11 @@ function openFactoryPrefs() {
 }
 
 function scrollPrefsTo(id: string) {
+  /* 这一项的「设置」本身就在监控窗口里；侧栏点它直接开监控，和区块里的按钮同一个动作 */
+  if (id === 'file-monitor') {
+    openMonitorFromPrefs();
+    return;
+  }
   const panes = prefsPanes.value;
   if (!panes) return;
   const el = panes.querySelector<HTMLElement>(`[data-sec="${id}"]`);
@@ -2686,7 +2691,7 @@ const menus = computed<any[]>(() => {
         { label: t('menu.file.importFiles'), action: 'import-files' },
         { label: t('menu.file.importFolder'), action: 'import-folder' },
         { label: t('menu.file.monitorDirs'), action: 'monitor-dirs' },
-        /* 媒体根和监控目录同族（都是「文件在哪」），所以紧挨着放。
+        /* 媒体路径根和监控目录同族（都是「文件在哪」），所以紧挨着放。
            它没有独立窗口，动作是「打开选项并滚到那一节」。 */
         { label: t('menu.file.mediaRoots'), action: 'media-roots' },
         { separator: true },

@@ -310,7 +310,7 @@ onBeforeUnmount(() => offChanged?.());
                 <span class="md-dot" :class="`tone-${d.tone}`" />
                 <span class="md-status" :class="`tone-${d.tone}`">{{ statusText(d) }}</span>
                 <CopyPath class="md-path-text" :path="d.path" kind="dir" />
-                <!-- 只读徽标：告诉用户这行目录有没有媒体根。不给开关，见 roots.ts 的说明 -->
+                <!-- 只读徽标：告诉用户这行目录有没有媒体路径根。不给开关，见 roots.ts 的说明 -->
                 <span
                   v-if="d.root"
                   class="md-root"
@@ -582,7 +582,7 @@ onBeforeUnmount(() => offChanged?.());
   font-size: 11.5px;
   font-weight: 500;
 }
-/* 媒体根徽标：正常是中性色，失效/仅本机用警告色。只读，不接受点击 */
+/* 媒体路径根徽标：正常是中性色，失效/仅本机用警告色。只读，不接受点击 */
 .md-root {
   flex: none;
   padding: 0 5px;

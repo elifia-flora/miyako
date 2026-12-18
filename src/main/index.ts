@@ -407,7 +407,7 @@ function buildMeta(): AppMeta {
 let dataDirForRoots = '';
 
 /**
- * 监控目录 → 媒体根（静默）。返回这次新增了几个，0 表示不用写配置。
+ * 监控目录 → 媒体路径根（静默）。返回这次新增了几个，0 表示不用写配置。
  *
  * 三处会调用它：boot（每次启动兜一次，幂等）、`monitor:add`（刚加的目录立刻成根）、
  * 以及将来的迁移。判据全在 `roots.ts`，这里只负责读写配置。
@@ -438,7 +438,7 @@ function syncRootsFromMonitor(): number {
 /**
  * 监控快照 → 给每个目录标上「它被哪个根覆盖」。
  *
- * 界面靠这个画 `媒体根` / `根已失效` 徽标。放在主进程算而不是渲染层：
+ * 界面靠这个画 `媒体路径根` / `根已失效` 徽标。放在主进程算而不是渲染层：
  * 渲染层拿不到 `libraryRoots`，也不该为一次判断去读配置。
  */
 function withMonitorRoots<T extends { dirs?: any[] }>(snap: T): T {
@@ -466,13 +466,13 @@ function boot() {
   if (!configStore) configStore = new ConfigStore(app.getPath('userData'));
   setLibraryRootsProvider(() => configStore?.snapshot().libraryRoots ?? []);
   /**
-   * 监控目录 = 用户声明的「音乐在哪」，天然就是媒体根（2026-12-08）。
+   * 监控目录 = 用户声明的「音乐在哪」，天然就是媒体路径根（2026-12-08）。
    * 静默建根：不给开关、不弹窗 —— 一个目录当根没有坏处，而「忘了勾」的代价是
    * 半年后换机器发现整库路径全废。必须在 seed 之前跑：seed 从 JSON 重建录音层时
    * 要用根解析相对引用。
    */
   const addedRoots = syncRootsFromMonitor();
-  if (addedRoots) console.log(`[roots] 监控目录补成媒体根：${addedRoots} 个`);
+  if (addedRoots) console.log(`[roots] 监控目录补成媒体路径根：${addedRoots} 个`);
   // 素材目录（歌词 .lrc 与示例封面）：开发时就在仓库根，打包后跟着资源走
   assetsDir = path.join(app.getAppPath(), 'assets');
   handle = openDb();
@@ -1432,7 +1432,7 @@ function registerIpc() {
   recordingIpc.setRecordingChangeHook(syncTrackJson);
 
   /**
-   * 绑上音频时，自动为它所在的目录建一个媒体根。
+   * 绑上音频时，自动为它所在的目录建一个媒体路径根。
    *
    * 判据统一在 `main/roots.ts`：手动绑定、监控目录、一次性迁移三处必须同一套，
    * 否则会造出重复根，或“父根已覆盖又加子根”（同一批文件两个相对基准，
@@ -1455,7 +1455,7 @@ function registerIpc() {
       return true;
     } catch (err) {
       // 配置写不进去（磁盘/权限）：退回绝对路径，不该让一次绑定失败
-      console.warn('[roots] 自动添加媒体根失败：', err);
+      console.warn('[roots] 自动添加媒体路径根失败：', err);
       return false;
     }
   };
@@ -1519,7 +1519,7 @@ function registerIpc() {
   }
 
   /**
-   * 存量归拢：把历史上落下的 `abs` 引用补成媒体根（一次性，标记 `data/.roots-migrated`）。
+   * 存量归拢：把历史上落下的 `abs` 引用补成媒体路径根（一次性，标记 `data/.roots-migrated`）。
    *
    * 0.99.6 及更早的导入只写绝对路径；用户升级后光靠「以后绑音频时自动建根」
    * 救不了存量。这里以**库里实际存在的路径**为准，不只是 `monitor.dirs` ——
@@ -1541,7 +1541,7 @@ function registerIpc() {
       const head = mig.rootPaths.slice(0, 5).join(' · ');
       const more = mig.rootPaths.length > 5 ? ' …' : '';
       console.log(
-        `[roots] 存量归拢：新增 ${mig.addedRoots} 个媒体根` +
+        `[roots] 存量归拢：新增 ${mig.addedRoots} 个媒体路径根` +
           (mig.rootPaths.length ? `（${head}${more}）` : '') +
           `，重写 ${mig.resynced} 份档案` +
           (mig.skippedByLimit ? `，${mig.skippedByLimit} 个目录超出上限未建` : '')
@@ -1783,7 +1783,7 @@ function registerIpc() {
    * 截断了就明说「这一批先导这些」，用户再点一次即可。
    */
   /**
-   * 选一个目录（媒体根用）。只弹框、只回路径，不写任何配置 ——
+   * 选一个目录（媒体路径根用）。只弹框、只回路径，不写任何配置 ——
    * 写配置仍走 `config:update`，与「监控目录」那种「选完直接加」的语义分开。
    */
   ipcMain.handle('dialog:pick-directory', async () => {
@@ -1825,9 +1825,9 @@ function registerIpc() {
   });
   ipcMain.handle('monitor:add', (_e, p) => {
     const snap = mon().add(String(p ?? ''));
-    // 刚加的目录立刻变成媒体根：用户什么都没看见，但从此导入的音频都是相对路径
+    // 刚加的目录立刻变成媒体路径根：用户什么都没看见，但从此导入的音频都是相对路径
     const added = syncRootsFromMonitor();
-    if (added) console.log(`[roots] 新监控目录补成媒体根：${added} 个`);
+    if (added) console.log(`[roots] 新监控目录补成媒体路径根：${added} 个`);
     return withMonitorRoots(snap);
   });
   ipcMain.handle('monitor:remove', (_e, id) => withMonitorRoots(mon().remove(String(id ?? ''))));

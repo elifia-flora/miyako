@@ -268,7 +268,7 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
       /**
        * schema v4：录音版本整份在 JSON 里。
        * - 库里一条都没有（删库 / 换机器）→ 按 JSON 重建，id、顺序、默认标记都保留；
-       * - 库里已有 → 只把「重设媒体根后确实存在」的路径刷新回去，不覆盖用户的编辑。
+       * - 库里已有 → 只把「重设媒体路径根后确实存在」的路径刷新回去，不覆盖用户的编辑。
        */
       const list = Array.isArray((doc as any).recordings) ? (doc as any).recordings : [];
       if (list.length) {

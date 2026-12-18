@@ -71,7 +71,7 @@ function put<T>(value: T): T | null {
 /* ------------------------------------------------------------------ */
 
 /**
- * 媒体根由主进程注入（config 里改一次就要跟着换，所以给 getter 而不是值）。
+ * 媒体路径根由主进程注入（config 里改一次就要跟着换，所以给 getter 而不是值）。
  * 没注入时退回空表：所有录音路径写成 `kind: 'abs'`，行为和以前一致。
  */
 let rootsProvider: () => LibraryRoot[] = (): LibraryRoot[] => [];
@@ -79,7 +79,7 @@ export function setLibraryRootsProvider(fn: () => LibraryRoot[]) {
   rootsProvider = fn;
 }
 
-/** 当前媒体根（seed 还原录音时要拿它解析引用） */
+/** 当前媒体路径根（seed 还原录音时要拿它解析引用） */
 export function currentLibraryRoots(): LibraryRoot[] {
   return rootsProvider();
 }

@@ -1,5 +1,5 @@
 /**
- * `abs` 引用归拢成媒体根（shared/roots.js）。
+ * `abs` 引用归拢成媒体路径根（shared/roots.js）。
  *
  * 这组测试守的是「别越权」：
  *   - 文件不存在的不建根（否则界面会出现一堆指向空气的“根已失效”）；
@@ -26,7 +26,7 @@ function makeExists(set) {
   return (p) => s.has(String(p).replace(/\\/g, '/'));
 }
 
-test('文件系统根：盘符与 UNC 共享根都不该当媒体根', () => {
+test('文件系统根：盘符与 UNC 共享根都不该当媒体路径根', () => {
   assert.equal(isFilesystemRoot('C:\\'), true);
   assert.equal(isFilesystemRoot('C:'), true);
   assert.equal(isFilesystemRoot('C:/'), true);

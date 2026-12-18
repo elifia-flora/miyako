@@ -115,7 +115,7 @@ export class ConfigStore {
       this.config.monitor = { dirs: normalizeMonitorConfig(patch!.monitor, { foldCase: FOLD_CASE }).dirs };
     }
     /**
-     * 媒体根同样整段替换：少一个根就是用户要删它。归一器顺手丢掉
+     * 媒体路径根同样整段替换：少一个根就是用户要删它。归一器顺手丢掉
      * 空 id / 空路径 / 重复路径的条目，免得 JSON 引用指向一个不存在的根。
      */
     if (Array.isArray((patch as any)?.libraryRoots)) {

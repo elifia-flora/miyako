@@ -14,7 +14,7 @@ const ROOTS = [
   { id: 'cubase', label: 'Cubase', path: 'H:/Music Production/Cubase Projects' },
 ];
 
-test('媒体根：坏条目与重复都丢掉，不抛异常', () => {
+test('媒体路径根：坏条目与重复都丢掉，不抛异常', () => {
   const { roots, dropped } = normalizeLibraryRoots([
     { id: 'music', path: 'C:/Music' },
     { id: '', path: 'C:/Bad' },
@@ -30,7 +30,7 @@ test('媒体根：坏条目与重复都丢掉，不抛异常', () => {
   assert.equal(dropped, 6);
 });
 
-test('媒体根：大小写不敏感平台把路径折叠后再判重', () => {
+test('媒体路径根：大小写不敏感平台把路径折叠后再判重', () => {
   const { roots, dropped } = normalizeLibraryRoots(
     [
       { id: 'a', path: 'C:/Music' },

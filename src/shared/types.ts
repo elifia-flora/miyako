@@ -711,7 +711,7 @@ export interface MonitorConfig {
 }
 
 /**
- * 媒体根：录音版本「相对路径」的基准目录。
+ * 媒体路径根：录音版本「相对路径」的基准目录。
  *
  * 音频散落在多个盘时，每个根配一次；JSON 里存 `{ kind: 'root', root: id, rel }`，
  * 换机器后把根指到新位置，所有引用一起复活（见 shared/recording-ref.js）。
@@ -805,7 +805,7 @@ export interface AppConfig {
   scrollbar: ScrollbarConfig;
   /** 被监控的目录。文件里没有这一段就是空表 */
   monitor: MonitorConfig;
-  /** 媒体根：录音版本相对路径的基准。文件里没有这一段就是空表（全部退绝对路径） */
+  /** 媒体路径根：录音版本相对路径的基准。文件里没有这一段就是空表（全部退绝对路径） */
   libraryRoots: LibraryRoot[];
   /** 音频导入：同名不同格式怎么处理。文件里没有这一段时按 all（全存） */
   audioImport: AudioImportConfig;
