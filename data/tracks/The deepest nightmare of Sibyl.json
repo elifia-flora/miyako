@@ -130,8 +130,9 @@
       "seqOrder": 0,
       "audioOffsetMs": -1880,
       "file": {
-        "kind": "abs",
-        "path": "C:/Users/Administrator/WorkBuddy/dev/music-atlas/assets/夜莺唱片 - The deepest nightmare of Sibyl（希贝尔最深的梦魇）.flac"
+        "kind": "root",
+        "root": "r-sjln2h",
+        "rel": "夜莺唱片 - The deepest nightmare of Sibyl（希贝尔最深的梦魇）.flac"
       },
       "media": {
         "durationMs": 95156,
@@ -147,8 +148,9 @@
       "seqOrder": 1,
       "audioOffsetMs": -1880,
       "file": {
-        "kind": "abs",
-        "path": "C:/Users/Administrator/WorkBuddy/dev/music-atlas/assets/夜莺唱片 - The deepest nightmare of Sibyl（希贝尔最深的梦魇）.flac"
+        "kind": "root",
+        "root": "r-sjln2h",
+        "rel": "夜莺唱片 - The deepest nightmare of Sibyl（希贝尔最深的梦魇）.flac"
       },
       "media": {
         "durationMs": 95156,
@@ -163,8 +165,9 @@
       "parentId": "rec-mwdzcgzk-k44z8hs7bw",
       "seqOrder": 1,
       "file": {
-        "kind": "abs",
-        "path": "H:/Music/夜莺唱片/爆裂魔女原声集 Burst Witch Original Soundtrack I/夜莺唱片 - The deepest nightmare of Sibyl（希贝尔最深的梦魇）.mp3"
+        "kind": "root",
+        "root": "r-e23idg",
+        "rel": "夜莺唱片 - The deepest nightmare of Sibyl（希贝尔最深的梦魇）.mp3"
       },
       "media": {
         "durationMs": 0,
@@ -180,8 +183,9 @@
       "seqOrder": 2,
       "audioOffsetMs": -33,
       "file": {
-        "kind": "abs",
-        "path": "C:/Users/Administrator/WorkBuddy/dev/music-atlas/assets/ringtone-callee.mp3"
+        "kind": "root",
+        "root": "r-sjln2h",
+        "rel": "ringtone-callee.mp3"
       },
       "media": {
         "durationMs": 29520,
@@ -478,17 +482,17 @@
       "confidence": "confirmed"
     },
     {
-      "lane": "sposobin",
-      "tick": 28800,
-      "durTicks": 1920,
-      "text": "DTIII6/dtIII",
-      "confidence": "confirmed"
-    },
-    {
       "lane": "note",
       "tick": 28800,
       "durTicks": 7680,
       "text": "我喜欢这串离调",
+      "confidence": "confirmed"
+    },
+    {
+      "lane": "sposobin",
+      "tick": 28800,
+      "durTicks": 1920,
+      "text": "DTIII6/dtIII",
       "confidence": "confirmed"
     },
     {

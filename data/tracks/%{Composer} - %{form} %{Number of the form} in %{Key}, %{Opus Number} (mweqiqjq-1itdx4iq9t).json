@@ -1,9 +1,9 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "uuid": "tr-mweqiqjq-1itdx4iq9t",
   "parentId": null,
   "title": {
-    "original": "%Composer} - %form} %Number of the form} in %Key}, %Opus Number}",
+    "original": "%{Composer} - %{form} %{Number of the form} in %{Key}, %{Opus Number}",
     "lang": null,
     "subtitle": null,
     "aliases": []
@@ -52,6 +52,7 @@
       }
     ]
   },
+  "recordings": [],
   "events": [],
   "extra": {}
 }
