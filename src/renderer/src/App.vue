@@ -890,62 +890,6 @@ function measureSideMinW() {
   // 注意：**不写 leftW**。下限只在 `leftShown` 里生效，用户的宽度原样留着（见 leftShown 注释）。
 }
 
-/**
- * 选项面板导航需要的额外宽度（2026-12-13）。
- *
- * 主界面左栏早就会按语言撑开，选项页的 `.s-nav` 却写死 232px —— 英文下
- * 「Watch Folders For Changes」这类标签只能被省略号切掉，用户看到的是一行残缺的字。
- *
- * 量法和 `measureSideMinW` 同一套：canvas 量**完整**文字（不受 ellipsis 影响），
- * 加上元素给的左右留白，就是这一行真正需要的宽度。
- *
- * 结果只记成 `--prefs-grow`（超出 232 的那部分），由 CSS 同时加宽面板并整体左移一半 ——
- * 于是**右缘不动、左缘向左长**，右侧内容区的位置与宽度都不变，切语言时内容不会跳。
- *
- * 上限 80px：再宽下去，1366 宽的屏上内容区会被压到 480px 以下。
- */
-const PREFS_NAV_BASE = 232;
-const PREFS_NAV_GROW_MAX = 80;
-const prefsNavGrow = ref(0);
-
-function measurePrefsNav() {
-  const nav = document.querySelector<HTMLElement>('.settings .s-nav');
-  if (!nav) return;
-  const box = nav.getBoundingClientRect();
-  if (box.width < 2) return; // 面板没挂上 / 还没布局
-  const em = parseFloat(getComputedStyle(nav).fontSize) || 11.5;
-  const ctx = document.createElement('canvas').getContext('2d');
-  if (!ctx) return;
-
-  let widest = 0;
-  for (const el of nav.querySelectorAll<HTMLElement>('.side-label, .side-title')) {
-    const runs = textRuns(el);
-    if (!runs.length) continue;
-    let textW = 0;
-    for (const run of runs) {
-      ctx.font = run.font;
-      try {
-        (ctx as unknown as { letterSpacing: string }).letterSpacing = run.spacing;
-      } catch {
-        /* 老 Chromium 没有这个属性 */
-      }
-      textW += ctx.measureText(run.text).width;
-    }
-    const cs = getComputedStyle(el);
-    const r = el.getBoundingClientRect();
-    /* 与 measureSideMinW 同理：`.side-label` 是 flex:1 撑满的，左右留白不随文字变，
-       所以加宽之后量出来的仍是同一个数（不会越量越宽、来回振荡）。 */
-    const leftRoom = r.left - box.left + (parseFloat(cs.paddingLeft) || 0);
-    const rightRoom = box.right - r.right + (parseFloat(cs.paddingRight) || 0);
-    widest = Math.max(widest, leftRoom + textW + rightRoom);
-  }
-  if (widest <= 0) return;
-
-  /* 余量取 em*2：和主界面同一个口径。em*1.2 时中文长标签仍会差一两个字被省略号切 */
-  const need = Math.ceil(widest + em * 2);
-  prefsNavGrow.value = Math.max(0, Math.min(PREFS_NAV_GROW_MAX, need - PREFS_NAV_BASE));
-}
-
 /** 拖动到最小宽度之后再往内拖多少像素，就认定「要收起」 */
 const COLLAPSE_PULL = 32;
 /** 边缘块上按下后，位移小于这个值就算「点击」而不是「拖动」 */
@@ -1902,13 +1846,7 @@ watch(showPrefs, (v) => {
   if (v) {
     void refreshWaveUse();
     void refreshStorageUse();
-    void nextTick(() => {
-      snapSideRails();
-      /* 导航宽度按当前语言量一遍。量两次的理由和主界面一样：首帧时自定义字体
-         可能还没到，量到的是回退字体的宽度 —— 等 `fonts.ready` 才是真值。 */
-      measurePrefsNav();
-      void document.fonts.ready.then(measurePrefsNav).catch(() => undefined);
-    });
+    void nextTick(snapSideRails);
   }
   else {
     prefsFind.value = '';
@@ -5635,13 +5573,7 @@ onMounted(async () => {
  *   - 切语言 → 最长的那条文案换了（中英的最宽项根本不是同一条）
  *   - 从收起展开 → 收起时容器宽度是 0，量不出任何东西，只能等展开后再量
  */
-watch(locale, () =>
-  void nextTick(() => {
-    measureSideMinW();
-    /* 选项面板开着时切语言：导航标签整批换词，宽度要跟着重算 */
-    if (showPrefs.value) measurePrefsNav();
-  })
-);
+watch(locale, () => void nextTick(measureSideMinW));
 watch(leftCollapsed, (v) => {
   if (!v) void nextTick(measureSideMinW);
 });
@@ -7299,7 +7231,7 @@ onBeforeUnmount(() => {
 
     <!-- 首选项 -->
     <div v-if="showPrefs" class="modal-mask" @click.self="closePrefs">
-      <div class="modal settings" :style="{ '--prefs-grow': prefsNavGrow + 'px' }">
+      <div class="modal settings">
         <div class="s-head">
           <h3>{{ t('prefs.title') }}</h3>
           <button class="chip" @click="closePrefs">{{ t('prefs.close') }}</button>
@@ -9441,19 +9373,8 @@ html[lang='en'] .k::after { content: ': '; }
 /* 设置面板：左边一棵和主侧栏同一套缩进的树 + 右边滚动区。
    左内边距必须是 0。树的位置只认 --side-inset-l / -r；
    弹窗原来的 16px 会再垫一层，选项树就比主侧栏更靠里。标题自己留那 16px。 */
-/*
- * 面板宽度 = 760 + 导航多需要的部分，并整体左移一半：
- * 右缘不动、左缘向左长，右侧内容区的位置和宽度都不变（切语言时内容不跳）。
- * `--prefs-grow` 由 `measurePrefsNav()` 算出，默认 0，所以没量到时就是原样 760。
- */
-.settings {
-  width: calc(760px + var(--prefs-grow, 0px));
-  position: relative;
-  left: calc(var(--prefs-grow, 0px) / -2);
-  max-width: calc(100vw - 48px);
-  overflow: hidden;
-  padding-left: 0;
-}
+/* 固定 760：2026-12-18 用户觉得按语言撑开反而丑，改回固定宽、放不下就用省略号 */
+.settings { width: 760px; max-width: calc(100vw - 48px); overflow: hidden; padding-left: 0; }
 .settings > .s-head { padding-left: 16px; }
 /* ---- 标题模板预设：名字 + 作用域 + 一行高亮模板；编辑器在下方 ----
    字体只有一份：`--tpl-font`（选项 → 外观）。预设列表、模板编辑器、候选预览
@@ -9521,8 +9442,7 @@ html[lang='en'] .k::after { content: ': '; }
 .tpl-var em { font-style: normal; }
 .s-body { display: flex; gap: 12px; min-height: 0; }
 .s-nav {
-  /* 232 是基线；英文长标签会由 `measurePrefsNav()` 加上一截（上限 +80） */
-  flex: 0 0 calc(232px + var(--prefs-grow, 0px));
+  flex: 0 0 232px;
   max-height: 62vh;
   display: flex;
   flex-direction: column;

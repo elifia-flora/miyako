@@ -154,14 +154,17 @@ onMounted(load);
 .roots {
   display: flex;
   flex-direction: column;
-  /* 12：清单与「+ 添加媒体根」是两件事，要拉开一档（原来是 8，和行距几乎一样） */
-  gap: 12px;
+  gap: 8px;
+  /*
+   * 与上方说明文字拉开：`.tiny` 的 margin 只有 top（6px）没有 bottom，
+   * 不给这一项的话说明段紧贴着第一行输入框 —— 用户 2026-12-18 圈出的「太窄」是这里。
+   */
+  margin-top: 10px;
 }
 .root-list {
   display: flex;
   flex-direction: column;
-  /* 8：每条是「名字 + 路径 + 两个按钮」的一整行，4px 会糊成一坨（2026-12-13 用户指出） */
-  gap: 8px;
+  gap: 4px;
   margin: 0;
   padding: 0;
   list-style: none;
