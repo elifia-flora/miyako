@@ -3,14 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { nativeImage } from 'electron';
 import { probeAudioInfo } from '../../shared/audiofile.js';
-import { readAudioTags } from '../../shared/audiotags.js';
 import {
   classifyDroppedPaths,
   planAudioImport,
   splitDroppedPaths,
   titleFromAudioPath,
 } from '../../shared/audiodrop.js';
-import { composeTitle, fieldsFromTags } from '../../shared/audiotitle.js';
 import { decodeLyricBytes } from '../../shared/lyrictext.js';
 import { parseLrc } from '../../shared/lrc.js';
 import { parseSrt } from '../../shared/srt.js';
@@ -186,7 +184,6 @@ export async function importDroppedAudio(
     hash: string | null;
     title: string;
     dupTitle: string | null;
-    fields: ImportFields;
   }[] = [];
   for (const raw of split.audio) {
     const abs = path.resolve(String(raw));
@@ -200,13 +197,12 @@ export async function importDroppedAudio(
     }
     const hit = findExisting(ctx.db, matchByPathOnly ? null : hash, abs);
     if (hit) backfillHash(ctx.db, hit, hash);
-    const meta = metaForFile(abs, untitled);
     items.push({
       path: abs,
       hash,
-      title: meta.title,
+      // 标题一律照搬文件名（去扩展名）；标签里的信息只在「音频元数据」里给人核对，不自动填档案。
+      title: titleFromAudioPath(abs, untitled),
       dupTitle: hit?.title ?? null,
-      fields: meta.fields,
     });
   }
 
@@ -216,20 +212,9 @@ export async function importDroppedAudio(
   for (const group of plan.groups) {
     let track: { id: string; title: string } | null = null;
     try {
-      /**
-       * 标题之外，把标签里读到的艺术家 / 专辑 / 作曲写进字段。
-       *
-       * 列表没有表演者列，所以「搜北村友香能不能搜到」不只靠标题 —— `performer`
-       * 本来就在搜索的覆盖范围里，写进去就多一层保险（搜「北村友香」命中 mp3 那条
-       * 即使它标题没带前缀）。第一个文件的标签说了算：同组多文件时后面的不覆盖。
-       */
-      const first = group.files[0];
-      const fields = first ? items.find((it) => it.path === first.path)?.fields : undefined;
+      // 只写文件名标题。艺术家 / 专辑 / 作曲 / 年份都不从标签自动套用，留给用户核对后手填。
       track = createTrack(ctx, {
         title: group.title || untitled || undefined,
-        performer: fields?.performer,
-        album: fields?.album,
-        composer: fields?.composer,
       });
     } catch (err) {
       result.failed += group.files.length;
@@ -245,12 +230,9 @@ export async function importDroppedAudio(
         continue;
       }
       try {
-        const fileFields = items.find((it) => it.path === file.path)?.fields;
         const rec = saveRecording(ctx, {
           trackId: track.id,
           parentId: file.role === 'variant' ? parentId ?? undefined : undefined,
-          // 年份属于录音（track 没有这个列）：标签里读到才写，读不到留给 null
-          releaseYear: fileFields?.year ?? undefined,
           ...probePatch(file.path, file.hash),
         });
         if (file.role === 'variant') variants++;
@@ -287,40 +269,6 @@ function asPolicy(v: unknown): MediaPolicy {
 function asPaths(v: unknown): string[] {
   if (!Array.isArray(v)) return [];
   return v.map((p) => String(p ?? '').trim()).filter(Boolean);
-}
-
-/** 标签 → 标题 + 字段。读不到标签不算失败，退回文件名。 */
-type ImportFields = { performer: string; album: string; composer: string; year: number | null };
-
-function metaForFile(abs: string, untitled: string): { title: string; fields: ImportFields } {
-  const fileBase = titleFromAudioPath(abs, untitled);
-  try {
-    const head = readHead(abs);
-    const info = probeAudioInfo(head, fileSizeOf(abs));
-    const tags = readAudioTags([head], info?.format ?? null);
-    const std = tags?.standard ?? {};
-    return {
-      /**
-       * 合成而不是「标签优先、否则文件名」：同一份录音的 flac / mp3 可能一个能读到
-       * ARTIST、一个读不到，那样两条标题会一条带人名、一条不带（用户实测踩到）。
-       * 规则见 `shared/audiotitle.js`。
-       */
-      title: composeTitle({
-        tagTitle: String(std.title ?? ''),
-        tagArtist: String(std.artist ?? ''),
-        fileBase,
-        untitled,
-      }),
-      fields: fieldsFromTags(tags),
-    };
-  } catch {
-    return { title: fileBase, fields: { performer: '', album: '', composer: '', year: null } };
-  }
-}
-
-/** 只关心标题的地方（预览面板）用这个 */
-function titleForFile(abs: string, untitled: string): string {
-  return metaForFile(abs, untitled).title;
 }
 
 function describeAudio(abs: string) {
@@ -382,7 +330,7 @@ export async function previewDrop(ctx: Ctx, paths: unknown) {
     audio.push({
       path: abs,
       name: path.basename(abs),
-      title: titleForFile(abs, ''),
+      title: titleFromAudioPath(abs, ''),
       dupTitle: hit?.title ?? null,
       ...describeAudio(abs),
     });

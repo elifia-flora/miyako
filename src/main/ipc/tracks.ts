@@ -591,7 +591,7 @@ export function createTrack(
   patch: {
     title?: string;
     parentId?: string;
-    /** 导入时从标签读到的人名 / 专辑 / 作曲；手建作品不传 */
+    /** 手工或导入时传入的人名 / 专辑 / 作曲（导入不再从标签自动填） */
     performer?: string;
     album?: string;
     composer?: string;
