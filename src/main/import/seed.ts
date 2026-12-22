@@ -98,6 +98,8 @@ type SeedEntry = {
   title: string;
   uuid: string | null;
   parentId: string | null;
+  /** 乐章序号（JSON 的 movementNo）；老档案没有 / 缓存命中时为 null，后面兜底回填 */
+  movementNo: number | null;
   audioPath: string | null;
 };
 
@@ -162,6 +164,7 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
         title: '',
         uuid: hit![2],
         parentId: hit![3],
+        movementNo: null,
         audioPath: hit![4],
       });
       fresh[file] = hit!;
@@ -173,6 +176,8 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
     dirty = true;
     const uuid = typeof doc.uuid === 'string' && doc.uuid ? doc.uuid : null;
     const parentId = typeof doc.parentId === 'string' && doc.parentId ? doc.parentId : null;
+    const movementRaw = Number(doc.movementNo);
+    const movementNo = Number.isFinite(movementRaw) && movementRaw > 0 ? Math.round(movementRaw) : null;
     const audioPath = typeof doc.timeline?.audioPath === 'string' ? doc.timeline.audioPath : null;
     entries.push({
       file,
@@ -180,6 +185,7 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
       title: doc.title?.original ?? path.basename(file, '.json'),
       uuid,
       parentId,
+      movementNo,
       audioPath,
     });
     fresh[file] = [mtime, st.size, uuid, parentId, audioPath];
@@ -216,11 +222,11 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
 
   // 语句只编译一次：以前每份档案都 prepare 六个语句，1 万份就是 6 万次编译
   const insTrack = db.prepare(`
-    INSERT INTO track (id, title, title_lang, title_sort, composer, performer, album, genre, period,
+    INSERT INTO track (id, parent_id, movement_no, title, title_lang, title_sort, composer, performer, album, genre, period,
                        composition_type, form,
                        duration_ms, file_path, file_hash, notes, extra, added_at, updated_at,
                        audio_policy)
-    VALUES (@id, @title, @titleLang, @titleSort, @composer, @performer, @album, @genre, @period,
+    VALUES (@id, NULL, @movementNo, @title, @titleLang, @titleSort, @composer, @performer, @album, @genre, @period,
             @compositionType, @form,
             NULL, NULL, NULL, @notes, @extra, @now, @now,
             @audioPolicy)
@@ -311,6 +317,7 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
 
     insTrack.run({
       id: trackId,
+      movementNo: entry.movementNo,
       title: entry.title,
       // 只收短代码（en / ja / zh…）。老档案写的是 "English" 这种全名，由 normalizeLang 认下来
       titleLang: normalizeLang(doc.title?.lang),
@@ -507,6 +514,20 @@ export function seedFromTracks(db: Database.Database, dataDir: string, vocab: Vo
     const { id: trackId } = plan.get(entry.file)!;
     if (parentExists.get(entry.parentId)) setParent.run(entry.parentId, trackId);
   }
+
+  /**
+   * 老档案没写 `movementNo`：按它们挂上母作品后的当时顺序（added_at, seq）补 1..N，
+   * 与迁移 016 的回填口径一致，升级 / 删库重建都不会改变已经看到的乐章顺序。
+   */
+  db.prepare(`
+    UPDATE track
+       SET movement_no = (
+             SELECT COUNT(*) FROM track x
+              WHERE x.parent_id = track.parent_id AND x.deleted_at IS NULL
+                AND (x.added_at < track.added_at OR (x.added_at = track.added_at AND x.seq <= track.seq))
+           )
+     WHERE parent_id IS NOT NULL AND movement_no IS NULL
+  `).run();
 
   backfillRecordings(db, dataDir);
 

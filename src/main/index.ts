@@ -24,6 +24,7 @@ import {
   purgeAllArchived,
   purgeArchived,
   syncMissingTrackJson,
+  syncMovementNoJson,
   trackIdOfAnalysis,
   trackIdOfEvent,
   trackIdOfRecording,
@@ -520,6 +521,8 @@ function boot() {
   try {
     const filled = syncMissingTrackJson({ db: handle.db, dataDir });
     if (filled.length) console.log(`[json] 补齐 ${filled.length} 份曲目 JSON：${filled.join(' / ')}`);
+    const moved = syncMovementNoJson({ db: handle.db, dataDir });
+    if (moved.length) console.log(`[json] 补写乐章序号 ${moved.length} 份：${moved.join(' / ')}`);
   } catch (err) {
     console.error('[json] 启动补齐失败：', err);
   }
@@ -1705,6 +1708,8 @@ function registerIpc() {
 
   ipcMain.handle('tracks:list', (_e, q) => tracks.listTracks(ctx(), q ?? {}));
   ipcMain.handle('tracks:get', (_e, id) => tracks.getTrack(ctx(), id));
+  // 「所属作品」补全：所有顶层作品 / 独立曲目（不含乐章子项）
+  ipcMain.handle('tracks:works', () => tracks.listWorkOptions(ctx()));
   ipcMain.handle('tracks:upsert', (_e, patch) => {
     const id = tracks.upsertTrack(ctx(), patch);
     // 导入器可能直接带着 filePath 建行：顺手补一条录音版本，

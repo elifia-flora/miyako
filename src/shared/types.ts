@@ -29,6 +29,8 @@ export interface TrackRow {
   audioPolicy: 'all' | 'highest' | null;
   /** 在这张专辑里是第几首（1 起）。专辑名是自由文本，序号是它内部的顺序 */
   albumTrackNo: number | null;
+  /** 乐章序号（1 起，可编辑）。只对乐章有意义；排序按它升序，同号再按添加顺序 */
+  movementNo: number | null;
   genre: string | null;
   period: string | null;
   /** 体裁：词表 id（symphony）。列表里的标题模板要用，所以轻量行也带上 */
@@ -76,6 +78,8 @@ export interface TrackRow {
 export interface MovementRow {
   id: string;
   parentId: string | null;
+  /** 乐章序号（1 起）；详情里可改，列表子行按它升序 */
+  movementNo: number | null;
   title: string;
   titleLang: string | null;
   aliases: string[];
@@ -90,6 +94,23 @@ export interface MovementRow {
   subType: string | null;
   tempoTerm: string | null;
   progress: string | null;
+}
+
+/**
+ * 「所属作品」补全与显示用的轻量作品条目。
+ * title 仍是档案里的原文（可能带 `%{…}` 模板）；渲染层用 displayTitleOf 展开后再给人看。
+ */
+export interface WorkOption {
+  id: string;
+  title: string;
+  titleLang: string | null;
+  composer: string | null;
+  compositionType: string | null;
+  formNumber: string | null;
+  opusNumber: string | null;
+  subType: string | null;
+  tempoTerm: string | null;
+  keys: string[];
 }
 
 export interface TagRef {
@@ -365,6 +386,13 @@ export interface TrackDetail extends TrackRow {
  */
 export interface TrackPatch {
   title?: string;
+  /**
+   * 所属作品 id：给乐章改挂到另一部作品下。目标必须是顶层曲目（自己不能再是乐章），
+   * 且不能是自己；传空 / 无效目标时主进程忽略。改挂不改乐章序号。
+   */
+  parentId?: string | null;
+  /** 乐章序号（1 起）；null 表示清空 */
+  movementNo?: number | null;
   /** 所属专辑 */
   album?: string | null;
   /** 在这张专辑里是第几首（1 起）；null 表示清空 */
@@ -920,7 +948,9 @@ export interface Api {
     get(id: string): Promise<TrackDetail | null>;
     upsert(patch: Record<string, unknown>): Promise<string>;
     /** 登记作品：建空曲目 + 空分析档案。parentId 非空时登记为某作品的乐章子项 */
-    create(patch?: { title?: string; parentId?: string }): Promise<{ id: string; analysisId: string; title: string }>;
+    create(patch?: { title?: string; parentId?: string; movementNo?: number }): Promise<{ id: string; analysisId: string; title: string }>;
+    /** 「所属作品」字段的补全候选：所有顶层作品 / 独立曲目（不含乐章子项） */
+    works(): Promise<WorkOption[]>;
     rename(id: string, title: string): Promise<{ id: string; title: string } | null>;
     /** 详情面板双击编辑：返回改完的整条详情，渲染层直接替换，不必再 get 一次 */
     update(id: string, patch: TrackPatch): Promise<TrackDetail | null>;

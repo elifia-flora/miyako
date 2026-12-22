@@ -218,6 +218,8 @@ export function buildTrackDoc(db: Database.Database, trackId: string, dataDir = 
     uuid: t.id,
     /** 乐章子项指向母作品；独立作品 / 母作品自身为 null（纯加法，老档案无此键即 null） */
     parentId: t.parent_id ?? null,
+    /** 乐章序号（1 起）。独立作品 / 未标注不写；老档案缺这个键时 seed 按当时的列表顺序兜底 */
+    movementNo: t.movement_no ?? undefined,
     title: {
       original: t.title,
       /**
@@ -512,6 +514,32 @@ export function syncMissingTrackJson(ctx: JsonCtx): string[] {
     if (res?.created) filled.push(`${r.title} → ${res.file}`);
   }
   return filled;
+}
+
+/**
+ * 迁移 016 之后把库里的乐章序号补写回 JSON 源文件。
+ *
+ * 如果只在用户下次编辑时才写，删库重建就会丢掉显式序号（老 JSON 没有这个键，
+ * seed 只能按文件顺序猜）。这里只碰「有父作品且 JSON 里的 movementNo 还不同」的乐章，
+ * 正常启动没有变化时一次 readFile 就跳过，不会反复写盘。
+ */
+export function syncMovementNoJson(ctx: JsonCtx): string[] {
+  const dir = tracksDir(ctx.dataDir);
+  const idx = indexOf(dir);
+  const rows = ctx.db
+    .prepare(`SELECT id, movement_no FROM track WHERE deleted_at IS NULL AND parent_id IS NOT NULL AND movement_no IS NOT NULL`)
+    .all() as any[];
+  const written: string[] = [];
+  for (const r of rows) {
+    const file = idx.byId.get(r.id);
+    if (!file) continue; // 缺 JSON 的由 syncMissingTrackJson 补，这里只管已落盘的
+    const doc = readDocFile(path.join(dir, file));
+    const cur = Math.round(Number(doc?.movementNo));
+    if (doc && Number.isFinite(cur) && cur === r.movement_no) continue;
+    const res = writeTrackJson(ctx, r.id);
+    if (res) written.push(`${r.id} → ${res.file}`);
+  }
+  return written;
 }
 
 /** 软删时把 JSON 移进 `.archive`。返回归档后的文件名（没找到文件就返回 null） */

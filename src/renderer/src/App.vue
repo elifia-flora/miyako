@@ -46,8 +46,8 @@ import { showPath } from './paths';
 import AudioMetaDialog from './components/AudioMetaDialog.vue';
 import MetaApplyDialog from './components/MetaApplyDialog.vue';
 import { computeStartBars, formatMs, formatMsShort, tickToBarBeatSub, tickToMs } from '@shared/barbeat.js';
-import { movementPrefix, nextMovementOrdinal } from '@shared/movement.js';
-import { TEMPLATE_VARIABLES, templateSegments } from '@shared/titleTemplate.js';
+import { movementPrefix, parseMovementOrdinal } from '@shared/movement.js';
+import { TEMPLATE_VARIABLES, templateHasVars, templateSegments } from '@shared/titleTemplate.js';
 import { applyVariable, suggestVariables } from '@shared/templateSuggest.js';
 import { LOCALES, guessLocale } from '@shared/i18n.js';
 import { normalizeScrollbar, scrollbarHotPx } from '@shared/scrollbar.js';
@@ -95,6 +95,8 @@ const api = (window as any).api;
 
 const meta = ref<any>(null);
 const rows = ref<any[]>([]);
+/** 「所属作品」补全 / 显示用的顶层作品清单（不受当前搜索过滤影响） */
+const workOptions = ref<any[]>([]);
 const selectedId = ref<string | null>(null);
 const detail = ref<any>(null);
 /** 当前曲目的歌词解析结果（详情面板显示匹配状态用） */
@@ -351,9 +353,14 @@ async function trackMenuAddMovement() {
   if (!row) return;
   // 只有母作品能挂乐章：乐章子项自己不能再往下登记（决定 54：只做一层）
   if (row.parentId) return;
-  const n = nextMovementOrdinal((Array.isArray(row.movements) ? row.movements : []).map((m: any) => m.title));
+  const ms = Array.isArray(row.movements) ? row.movements : [];
+  const n = ms.reduce((mx: number, m: any, i: number) => {
+    const no = Number(m?.movementNo);
+    const v = Number.isFinite(no) && no > 0 ? Math.round(no) : movementOrdinalOf(m, i);
+    return Math.max(mx, v);
+  }, 0) + 1;
   const title = movementPrefix(n, locale.value);
-  const r = await api.tracks.create({ title, parentId: row.id });
+  const r = await api.tracks.create({ title, parentId: row.id, movementNo: n });
   await loadRows();
   await select(r.id);
   editRowId.value = r.id;
@@ -2579,6 +2586,12 @@ function onGlobalKey(ev: KeyboardEvent) {
     showMonitor.value = false;
     return;
   }
+  // 「新建作品？」三选框优先于选项页：Esc 只收它，不把底下的设置页也关掉
+  if (ev.key === 'Escape' && newWorkAsk.value) {
+    ev.preventDefault();
+    settleNewWork('cancel');
+    return;
+  }
   if (ev.key === 'Escape' && showPrefs.value && !confirmBox.value) {
     ev.preventDefault();
     void closePrefs();
@@ -3593,10 +3606,36 @@ const tempoTermText = computed(() => tempoLabel(detail.value?.tempoTerm, locale.
 const detailMovementNo = computed(() => {
   const d = detail.value;
   if (!d?.parentId) return null;
+  if (d.movementNo != null) return d.movementNo;
   const parent = rows.value.find((r) => r.id === d.parentId);
   const list: any[] = Array.isArray(parent?.movements) ? parent.movements : [];
   const idx = list.findIndex((m) => m.id === d.id);
   return idx >= 0 ? movementOrdinalOf(list[idx], idx) : null;
+});
+
+/** 所属作品：显示展开后的作品标题（搜不搜得到都从 workOptions 里找，不依赖当前列表过滤） */
+const detailWorkOption = computed(() => {
+  const d = detail.value;
+  if (!d?.parentId) return null;
+  return (
+    workOptions.value.find((w: any) => w.id === d.parentId) ??
+    rows.value.find((r: any) => r.id === d.parentId) ??
+    null
+  );
+});
+const workText = computed(() =>
+  detailWorkOption.value ? displayTitleOf(detailWorkOption.value, locale.value) : ''
+);
+
+/**
+ * 标题开头是手写的「第三乐章 / III.」，且和显式序号对不上 → 橙色警示。
+ * 标题以模板变量开头（如 `%{Movement Number} 行板`）时前缀本来就跟着序号走，不算冲突。
+ */
+const movementNoWarn = computed(() => {
+  const d = detail.value;
+  if (!d?.parentId || d.movementNo == null) return false;
+  const literal = parseMovementOrdinal(d.title);
+  return literal != null && literal !== d.movementNo;
 });
 const detailTitleText = computed(() =>
   detail.value ? displayTitleOf(detail.value, locale.value, detailMovementNo.value) : ''
@@ -3779,11 +3818,16 @@ function seekToSection(s: any) {
  */
 async function loadRows(opts: { autoSelect?: boolean } = {}) {
   loading.value = true;
-  rows.value = await api.tracks.list({
-    text: text.value,
-    tags: filterTags.value.map((id) => ({ dim: '', id })),
-    includeTimelineNotes: searchNotes.value,
-  });
+  const [list, works] = await Promise.all([
+    api.tracks.list({
+      text: text.value,
+      tags: filterTags.value.map((id) => ({ dim: '', id })),
+      includeTimelineNotes: searchNotes.value,
+    }),
+    api.tracks.works(),
+  ]);
+  rows.value = list;
+  workOptions.value = Array.isArray(works) ? works : [];
   loading.value = false;
   if (opts.autoSelect !== false && !selectedId.value && rows.value.length) select(rows.value[0].id);
 }
@@ -4057,6 +4101,26 @@ function settleConfirm(v: boolean) {
   confirmBox.value = null;
   confirmResolver?.(v);
   confirmResolver = null;
+}
+
+/**
+ * 「所属作品」填了一个查不到的名字：三选一 —— 是（新建作品） / 否（不改） / 取消（回到编辑框）。
+ * 不用 confirmBox 是因为它只有两键，而这里「不新建」和「先别提交」是两种不同的退路。
+ */
+const newWorkAsk = ref<{ name: string } | null>(null);
+let newWorkResolver: ((v: 'yes' | 'no' | 'cancel') => void) | null = null;
+function askNewWork(name: string): Promise<'yes' | 'no' | 'cancel'> {
+  newWorkResolver?.('cancel');
+  newWorkResolver = null;
+  newWorkAsk.value = { name };
+  return new Promise((resolve) => {
+    newWorkResolver = resolve;
+  });
+}
+function settleNewWork(v: 'yes' | 'no' | 'cancel') {
+  newWorkAsk.value = null;
+  newWorkResolver?.(v);
+  newWorkResolver = null;
 }
 
 /**
@@ -4339,6 +4403,8 @@ type EditField =
   | 'tempoTerm'
   | 'album'
   | 'albumNo'
+  | 'work'
+  | 'movementNo'
   | 'meter'
   | 'bpm'
   | 'keys'
@@ -4400,6 +4466,10 @@ function fieldValue(field: EditField): string {
       return d.album ?? '';
     case 'albumNo':
       return d.albumTrackNo == null ? '' : String(d.albumTrackNo);
+    case 'work':
+      return workText.value;
+    case 'movementNo':
+      return d.movementNo == null ? '' : String(d.movementNo);
     case 'meter':
       // 未标注 = 空串，编辑框里是空的；placeholder 仍提示「如 4/4」
       return d.meter ?? '';
@@ -4452,6 +4522,7 @@ let fieldSugTimer: any = null;
 /** 哪个编辑字段有词表可补；其余字段（曲名、拍号…）返回 null */
 function suggestDim(field: EditField | null): string | null {
   if (field === 'title') return 'template';
+  if (field === 'work') return 'work';
   if (field === 'moods') return 'mood';
   if (field === 'genre') return 'genre';
   if (field === 'compositionType') return 'composition_type';
@@ -4469,7 +4540,7 @@ function fieldTailToken(s: string) {
 
 /** 标题模板补全看整条输入；其它词表字段只看光标所在的那一段 */
 function fieldToken(field: EditField | null, value: string): string {
-  return field === 'title' ? String(value ?? '').trim() : fieldTailToken(value);
+  return field === 'title' || field === 'work' ? String(value ?? '').trim() : fieldTailToken(value);
 }
 
 function closeFieldSug() {
@@ -4514,6 +4585,28 @@ async function refreshFieldSug() {
     fieldSug.value = [...list, ...vars].slice(0, 8);
     // 预设会整条替换标题：默认不高亮，必须 ↓ / 鼠标选中才采纳
     fieldSugActive.value = -1;
+    fieldSugOpen.value = fieldSug.value.length > 0;
+    return;
+  }
+  if (dim === 'work') {
+    /*
+     * 所属作品：候选来自所有顶层作品 / 独立曲目（`workOptions`，不受当前搜索过滤影响）。
+     * 显示的是标题模板**展开后**的标题；模板一个变量都没换上时 displayTitleOf 会退回原文。
+     */
+    const q = token.toLowerCase();
+    const scored = (workOptions.value ?? [])
+      .map((w: any) => ({ id: w.id, name: displayTitleOf(w, locale.value), work: true }))
+      .filter((o: any) => !!o.name)
+      .map((o: any) => {
+        const n = o.name.toLowerCase();
+        const score = n === q ? 0 : n.startsWith(q) ? 1 : n.includes(q) ? 2 : 99;
+        return { ...o, score };
+      })
+      .filter((o: any) => o.score < 99)
+      .sort((a: any, b: any) => a.score - b.score);
+    if (editField.value !== 'work' || fieldToken(editField.value, editDraft.value).toLowerCase() !== q) return;
+    fieldSug.value = scored.slice(0, 8);
+    fieldSugActive.value = fieldSug.value.length ? 0 : -1;
     fieldSugOpen.value = fieldSug.value.length > 0;
     return;
   }
@@ -4573,6 +4666,17 @@ function applyFieldSug(s: any) {
     });
     return;
   }
+  // 所属作品：候选是展开后的作品标题，整段替换（不做词表那种逗号分段）
+  if (s?.work) {
+    editDraft.value = String(s.name ?? '');
+    closeFieldSug();
+    void nextTick(() => {
+      const el2 = editInput();
+      el2?.focus();
+      el2?.setSelectionRange?.(editDraft.value.length, editDraft.value.length);
+    });
+    return;
+  }
   const raw = editDraft.value;
   const m = /(?:^|[,，;；])(\s*)([^,，;；]*)$/.exec(raw);
   const head = m ? raw.slice(0, raw.length - m[2].length) : '';
@@ -4610,6 +4714,12 @@ function onFieldKey(ev: KeyboardEvent) {
     const el = ev.target as HTMLInputElement | null;
     if (el && typeof el.value === 'string') editDraft.value = el.value;
     const hit = fieldSugOpen.value && fieldSug.value.length ? fieldSug.value[fieldSugActive.value] : null;
+    if (hit?.work) {
+      editDraft.value = String(hit.name ?? '');
+      closeFieldSug();
+      void commitEdit();
+      return;
+    }
     if (hit?.variable || hit?.preset) {
       applyFieldSug(hit);
       return;
@@ -4673,6 +4783,30 @@ function commitOnBlur(e: FocusEvent) {
   const el = e.target as HTMLInputElement | null;
   if (el && typeof el.value === 'string') editDraft.value = el.value;
   void commitEdit();
+}
+
+/** 按界面看到的标题找工作：先比展开后的标题，再比档案原文（模板没换上时的回退） */
+function findWorkOptionByTitle(input: string): any | null {
+  const q = input.trim().toLowerCase();
+  if (!q) return null;
+  const list = workOptions.value ?? [];
+  const byDisplay = list.find((w: any) => displayTitleOf(w, locale.value).trim().toLowerCase() === q);
+  if (byDisplay) return byDisplay;
+  return list.find((w: any) => String(w?.title ?? '').trim().toLowerCase() === q) ?? null;
+}
+
+/** 取消「新建作品？」后回到编辑框，保留用户刚敲的文本 */
+function resumeFieldEdit(field: EditField, draft: string) {
+  if (!detail.value || editSaving.value) return;
+  editCancelled = false;
+  editDraft.value = draft;
+  editField.value = field;
+  void nextTick(() => {
+    const el = editInput();
+    el?.focus();
+    el?.select();
+    void refreshFieldSug();
+  });
 }
 
 async function saveEdit(field: EditField, raw: string) {
@@ -4743,6 +4877,35 @@ async function saveEdit(field: EditField, raw: string) {
     const n = Number(v);
     const next = v && Number.isFinite(n) && n > 0 ? Math.round(n) : null;
     if (next !== (d.albumTrackNo ?? null)) patch.albumTrackNo = next;
+  } else if (field === 'work') {
+    // 所属作品：界面输入标题，底层换算成作品 id；匹配不到时问「是 / 否 / 取消」
+    if (!v) invalid = 'detail.workRequired';
+    else {
+      let hit = findWorkOptionByTitle(v);
+      if (!hit) {
+        const choice = await askNewWork(v);
+        if (choice === 'cancel') {
+          // 回到编辑框，保留刚敲的名字方便改
+          resumeFieldEdit('work', v);
+          return;
+        }
+        if (choice !== 'yes') return;
+        try {
+          const created = await api.tracks.create({ title: v });
+          workOptions.value = await api.tracks.works();
+          hit = { id: created.id };
+        } catch (err: any) {
+          message.value = { key: 'msg.saveFailed', vars: { note: String(err?.message ?? err) } };
+          return;
+        }
+      }
+      if (hit.id !== d.parentId) patch.parentId = hit.id;
+    }
+  } else if (field === 'movementNo') {
+    // 乐章序号：正整数；空 / 非正数按「未标注」处理（排序时落到后面，再由添加顺序兜底）
+    const n = Number(v);
+    const next = v && Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+    if (next !== (d.movementNo ?? null)) patch.movementNo = next;
   } else if (field === 'meter') {
     // 留空 = 清除标注，回到「未标注」；网格与播放仍按 4/4 兜底
     if (!v.trim()) {
@@ -6217,6 +6380,76 @@ onBeforeUnmount(() => {
               >
             </span>
           </p>
+          <!-- 所属作品 / 乐章序号：只给乐章看。所属作品给人看标题、底层存 parentId；
+               乐章序号按正整数排序，标题里的手写序数和它对不上时标橙色。 -->
+          <template v-if="detail.parentId">
+            <p class="d-kv d-work" :class="{ empty: !workText }">
+              <span class="k">{{ t('detail.work') }}</span>
+              <span class="d-kv-v">
+                <input
+                  v-if="editField === 'work'"
+                  ref="editInputEl"
+                  v-model="editDraft"
+                  class="edit-input"
+                  :placeholder="t('detail.editWork')"
+                  :disabled="editSaving"
+                  @dblclick.stop
+                  @keydown.stop
+                  @keydown="onFieldKey"
+                  @input="onFieldInput"
+                  @click="onFieldCaret"
+                  @blur="commitOnBlur"
+                />
+                <span
+                  v-else
+                  class="editable"
+                  :title="t('detail.editWork')"
+                  @dblclick.stop="startEdit('work')"
+                  >{{ workText || t('detail.none') }}</span
+                >
+                <ul v-if="editField === 'work' && fieldSugOpen" class="field-sug work-sug">
+                  <li
+                    v-for="(s, i) in fieldSug"
+                    :key="s.id"
+                    :class="{ on: i === fieldSugActive }"
+                    @mousemove="fieldSugActive = i"
+                    @mousedown.prevent="applyFieldSug(s)"
+                  >
+                    <span class="sug-name">{{ s.name }}</span>
+                  </li>
+                </ul>
+              </span>
+            </p>
+            <p class="d-kv d-movement-no" :class="{ empty: detail.movementNo == null }">
+              <span class="k">{{ t('detail.movementNo') }}</span>
+              <span class="d-kv-v">
+                <input
+                  v-if="editField === 'movementNo'"
+                  ref="editInputEl"
+                  v-model="editDraft"
+                  class="edit-input num"
+                  type="number"
+                  min="1"
+                  step="1"
+                  :placeholder="t('detail.editMovementNo')"
+                  :disabled="editSaving"
+                  @dblclick.stop
+                  @keydown.stop
+                  @keydown.enter.prevent="commitOnEnter"
+                  @keydown.esc.prevent="cancelEdit"
+                  @blur="commitOnBlur"
+                />
+                <span
+                  v-else
+                  class="editable"
+                  :class="{ warn: movementNoWarn }"
+                  :title="movementNoWarn ? t('detail.movementNoMismatch') : t('detail.editMovementNo')"
+                  @dblclick.stop="startEdit('movementNo')"
+                  >{{ detail.movementNo == null ? t('detail.none') : t('detail.movementNoValue', { n: detail.movementNo }) }}</span
+                >
+              </span>
+            </p>
+          </template>
           <!-- 歌词挪到「音源与录音版本」区块的图片绑定下方 ——
                连接、绑定这一类「把外部文件接进来」的动作集中在一处，
                不用在面板上下两头来回找。 -->
@@ -7209,6 +7442,19 @@ onBeforeUnmount(() => {
         <div class="confirm-actions drop-actions">
           <button class="chip" @click="confirmDrop">{{ t('drop.confirm') }}</button>
           <button class="chip" @click="cancelDropChoose">{{ t('drop.cancel') }}</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 「所属作品」查不到时：是（新建作品）/ 否（不改）/ 取消（回编辑框） -->
+    <div v-if="newWorkAsk" class="modal-mask above" @click.self="settleNewWork('cancel')">
+      <div class="modal confirm" role="alertdialog" aria-modal="true" tabindex="-1">
+        <h3>{{ t('detail.newWorkTitle') }}</h3>
+        <p class="confirm-body">{{ t('detail.newWorkBody', { name: newWorkAsk.name }) }}</p>
+        <div class="confirm-actions">
+          <button class="chip on" @click="settleNewWork('yes')">{{ t('common.yes') }}</button>
+          <button class="chip" @click="settleNewWork('no')">{{ t('common.no') }}</button>
+          <button class="chip" @click="settleNewWork('cancel')">{{ t('common.cancel') }}</button>
         </div>
       </div>
     </div>
@@ -8881,6 +9127,12 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 .d-head .d-kv-v { position: relative; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .d-head .alias-line { margin-top: 2px; }
 .d-album-no .edit-input { width: 58px; height: 18px; padding: 0 4px; font-size: calc(11px * var(--pf, 1)); }
+.d-movement-no .edit-input { width: 58px; height: 18px; padding: 0 4px; font-size: calc(11px * var(--pf, 1)); }
+/* 所属作品：作品标题可能比专辑名长，补全框封在 320px 以内，别把详情栏撑开 */
+.work-sug { min-width: 200px; max-width: 320px; }
+.work-sug li { display: block; }
+/* 乐章序号与标题里手写的「第X乐章」对不上时：橙色警示（沿用项目已有的 --warn） */
+.d-movement-no .editable.warn { color: var(--warn); }
 
 /* 封面：缩略图 + 占位 */
 /* ---- 音源与录音版本 ----

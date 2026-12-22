@@ -110,6 +110,7 @@ const api = {
   tracks: {
     list: (q: unknown) => invoke('tracks:list', q),
     get: (id: string) => invoke('tracks:get', id),
+    works: () => invoke('tracks:works'),
     upsert: (p: unknown) => invoke('tracks:upsert', p),
     create: (p: unknown) => invoke('tracks:create', p),
     /**
