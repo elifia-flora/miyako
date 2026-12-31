@@ -372,10 +372,10 @@ onBeforeUnmount(() => {
 .gside-i.on { background: var(--sel-bg); color: var(--text); }
 
 /* 手柄压在侧栏右缘；类名用 .vsplit —— .splitter 在别处是「面板横分隔条」 */
-/* 与主窗口一致：两侧各探 7px，共 15px 的识别区，1px 细线居中 */
+/* 与主窗口一致：整体收进侧栏右侧、贴住侧栏右缘，15px 识别区不跨回侧栏（避开侧栏滚动条） */
 .vsplit {
   position: absolute; top: 0; bottom: 0;
-  left: calc(var(--side-w, 190px) - 7px);
+  left: max(0px, var(--side-w, 190px));
   width: 15px; z-index: 4;
   cursor: col-resize;
 }

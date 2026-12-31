@@ -5180,8 +5180,7 @@ onBeforeUnmount(() => {
 
       <!--
         边缘悬停块：点一下收起 / 展开这根栏。
-        识别区 22 × 96px，**朝曲目列表那一侧偏 18px**、往栏内只探 4px ——
-        探进去就挡行尾的点击了，而内侧那 4px 正好是 `--side-inset-r` 的空白，安全。
+        识别区就是看得到的那个半透明小块（14 × 38px），不再往周围扩一圈看不见的热区；
         在这个块上按住横向拖超过 4px，会自动转成正常的拖宽（两种意图共用一个手势）。
       -->
       <div
@@ -6947,8 +6946,13 @@ body.resizing .body { transition: none; }
 }
 :root[data-theme='dark'] .vsplit::after { background: #23382D; }
 .vsplit:hover::after { opacity: 1; }
-/* 左手柄跨在左栏边界上，两侧各探 7px；收起时列宽是 0，贴住窗口边（别用负值跑到窗口外） */
-.vsplit.left { left: max(0px, calc(var(--left-w, 196px) - 7px)); }
+/*
+ * 左手柄整体收进主区内侧：贴住左栏右缘（boundary）往右展开 15px，不再跨到左栏里。
+ * 左侧栏自己有滚动条（#slim-layer 热区压在栏的右缘），跨界的左半截会被它盖掉，
+ * 收进来之后 15px 全落在主区里，不与滚动条抢指针。
+ * 收起时左列宽是 0：手柄回到窗口最左边，仍在窗口内。
+ */
+.vsplit.left { left: max(0px, var(--left-w, 196px)); }
 /*
  * 右手柄整个收进右侧详情面板内侧：识别区不再跨到主区那半边。
  * 曲目列表的自绘滚动条（#slim-layer，z-index 9000，热区 20px）压在右缘，
@@ -6966,33 +6970,30 @@ body[data-resize-side='right'] .vsplit.right::after { opacity: 1; }
  * 边缘把手 —— 鼠标靠近栏边界才浮出的小方块（用户 2026-11-08）。
  * 灰色半透明底 + 中间一个直角箭头（和侧栏标题的 chevron 是同一份 path）。
  *
- * **位置必须跟着栏宽走**（`left: calc(var(--left-w) - 4px)`）。
- * 第一版写成 `left: -4px`，结果它贴在**窗口**最左边 —— 用户圈的是栏边界，那里什么都没有。
- * 收起到 0 宽时 calc 自然得 -4px，正好贴回窗口边，不需要额外特判。
+ * **位置必须跟着栏宽走**。收起到 0 宽时用 .collapsed 单独定位，贴回窗口边。
  *
- * 识别区 22×96（好悬停），视觉只有 14×38（不吵）。在识别区里按下后，
- * 位移 < 4px = 点击（收起 / 展开）；超过就交给 startSplit 转成正常拖宽。
+ * 识别区就是视觉块本身（14×38），不再往外扩一圈看不见的热区 ——
+ * 2026-12-31 按用户要求改成「看得到多大、点得到多大」。
+ * 在这个块里按下后，位移 < 4px = 点击（收起 / 展开）；超过就交给 startSplit 转成正常拖宽。
  */
 .edge-tab {
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
-  width: 22px;
-  height: 96px;
+  width: 14px;
+  height: 38px;
   /* 压在 .vsplit 之上：这一小块里的按下先归它判断「是点还是拖」 */
   z-index: 6;
   touch-action: none;
 }
-.edge-tab.left { left: calc(var(--left-w, 196px) - 4px); }
-.edge-tab.right { right: calc(var(--right-w, 344px) - 4px); }
+/* 展开态：块跨在边界线上（旧版旋钮的左/右缘），与改动前视觉位置一致 */
+.edge-tab.left { left: calc(var(--left-w, 196px) - 6px); }
+.edge-tab.right { right: calc(var(--right-w, 344px) - 6px); }
 
-/* 那个「灰色的半透明块」：跨在边界线上，一半在栏里、一半在主区，两边都不挡 */
+/* 那个「灰色的半透明块」：填满把手的识别区，识别区即视觉区 */
 .edge-tab-knob {
   position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 14px;
-  height: 38px;
+  inset: 0;
   border-radius: 4px;
   display: flex;
   align-items: center;
@@ -7002,8 +7003,6 @@ body[data-resize-side='right'] .vsplit.right::after { opacity: 1; }
   opacity: 0;
   transition: opacity 120ms ease, background 120ms ease;
 }
-.edge-tab.left .edge-tab-knob { left: -2px; }
-.edge-tab.right .edge-tab-knob { right: -2px; }
 
 .edge-tab-chev {
   width: 9px;
@@ -7029,11 +7028,12 @@ body[data-resize-side='right'] .vsplit.right::after { opacity: 1; }
 
 /*
  * 收起：块常亮（栏宽为 0 之后它是唯一「这里能拉开」的线索），
- * 但整块要**收回窗口内** —— 4px 实测还不够，左半仍会连圆角一起被裁掉，所以给 8px。
+ * 整块收回窗口内、距窗口边 4px —— 和收起前的视觉位置一致。
+ * 识别区就是这块本身（14×38），没有额外外扩的热区。
  */
 .edge-tab.collapsed .edge-tab-knob { opacity: 0.85; }
-.edge-tab.left.collapsed .edge-tab-knob { left: 8px; }
-.edge-tab.right.collapsed .edge-tab-knob { right: 8px; }
+.edge-tab.left.collapsed { left: 4px; }
+.edge-tab.right.collapsed { right: 4px; }
 
 
 .main {
