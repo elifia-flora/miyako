@@ -560,6 +560,23 @@ export function installSlimScroll() {
     if (pref.mode === 'always' && !document.hidden && ++tickN % 3 === 0) scanAll();
   }, 400);
 
+  // 侧栏边缘把手（.edge-tab）在自绘条下面，而条的 z-index 是给弹窗/菜单用的（9000），
+  // 不能为它降层。指针一进到把手的矩形里，就让条暂时不吃指针 —— 悬停、点击都落到把手上。
+  // 只切 pointer-events，条的位置、尺寸、外观全都不动。
+  const root = document.documentElement;
+  const overEdgeTab = (x: number, y: number) => {
+    for (const tab of document.querySelectorAll<HTMLElement>('.edge-tab')) {
+      const r = tab.getBoundingClientRect();
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return true;
+    }
+    return false;
+  };
+  const onEdgeMove = (e: PointerEvent) => {
+    const over = overEdgeTab(e.clientX, e.clientY) ? '1' : '0';
+    if ((root.dataset.sbOverTab ?? '0') !== over) root.dataset.sbOverTab = over;
+  };
+  document.addEventListener('pointermove', onEdgeMove, { passive: true });
+
   window.addEventListener('resize', () => {
     scheduleScan();
     for (const inst of insts.values()) {
@@ -570,6 +587,8 @@ export function installSlimScroll() {
 
   return () => {
     offScrollbar?.();
+    document.removeEventListener('pointermove', onEdgeMove);
+    delete root.dataset.sbOverTab;
     mo?.disconnect();
     if (scanTimer) window.clearTimeout(scanTimer);
     if (tickTimer) window.clearInterval(tickTimer);
