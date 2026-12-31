@@ -1,0 +1,275 @@
+/*
+ * 侧边栏与首选项左侧选项树共用的外观（全局样式）。
+ *
+ * 主侧栏的模板在 components/SideBar.vue，首选项导航（.s-nav）仍在 App.vue 里 ——
+ * 两处共用同一套 .side-* 类名，所以这部分不能留在 App 的 scoped 样式里，
+ * 统一放在这里（由 main.ts 引入，所有窗口共用，不影响别处）。
+ */
+/* 侧边栏外观配置 - 涉及 松紧、缩进、圆角*/
+
+.sidebar,
+.s-nav {
+  /*
+   *   --side-inset-l 内容距侧栏左缘（chevron 的起点也在这里）。嫌挤就加大。
+   *   --side-inset-r 内容距侧栏右缘。和左边是两个数，故意不联动 ——
+   *                  右边只要够放下 `em.num` 那个计数、和行内 padding 对齐就行，12px 正好。
+   *   --side-rail    树线（配重线）的横坐标。默认 = 左留白 + 6：chevron 宽 10px，
+   *                  旋转 90° 后角尖在 inset+5 附近，线落在角尖稍右、仍在这个符号之内。
+   *   --side-gap     树线到子项文字的距离。
+   *   --side-pill    选中条的左缘（= inset - 8）。必须 < rail，否则条子会卡在线上切一刀。
+ *   --side-sel     选中条底色（半透明 accent，和界面别处的选中区分开）；
+ *   --side-hover   悬停条底色（和别处的 hover 同浓度）。这两个随便调 ——
+ *                  树线由 `.side-group::before` 画在它们**上面**，不受影响。
+   *   --side-radius  选中条 / 悬停条的圆角。
+   *   --side-extend  由上面几个推导：选中条要向左多探出的距离 = rail + gap + 1(边框) - pill。
+   */
+  --side-inset-l: 36px;
+  --side-inset-r: 12px;
+  --side-rail: calc(var(--side-inset-l) + 6px);
+  --side-gap: 20px;
+  --side-pill: calc(var(--side-inset-l) - 8px);
+  --side-radius: 8px;
+  /* 选中 / 悬停的底色要**半透明**：选中那条的树线在它**下面**（方案 E），
+     不透明的话块里就是「没有线的一段」，块与线之间会出现一道硬边。
+     用 accent 调出来而不是直接拿 --sel-bg —— 后者不透明。 */
+  --side-sel: color-mix(in srgb, var(--accent) 18%, transparent);
+  /*
+   * 悬停底色：和界面别处的 hover 用同一个浓度（`--surface-2` 七成），不要再为「让线透出来」调淡。
+   * 线由 `.side-group::before` 画在 z-index: 1，hover 条在它下面 —— 鼠标扫过时线是连贯的；
+   * **只有选中那一条**反过来压在线之上（方案 E，见下面 `.side-i.on` 那条规则）。
+   */
+  --side-hover: color-mix(in srgb, var(--surface-2) 70%, transparent);
+  --side-extend: calc(var(--side-rail) + var(--side-gap) + 1px - var(--side-pill));
+}
+.sidebar {
+  position: relative;
+  z-index: 2; /* 凸起的投影要压在中间内容之上，才有"叠起来"的感觉 */
+  /* 字号只改文字，不缩放这一栏的盒子，滚动条才留在栏的边上 */
+  --pf: var(--pf-side, 1);
+  border-right: 1px solid var(--line-strong);
+  padding: 8px 0;
+  overflow: auto;
+  background: var(--surface);
+  /* 右缘一道极淡高光 + 贴着边的一层浅投影 = 略微凸起 */
+  box-shadow: inset -1px 0 0 var(--raise-hi), var(--raise-shadow);
+}
+.side-h {
+  padding: 10px var(--side-inset-r) 4px var(--side-inset-l);
+  font-size: calc(10px * var(--pf, 1)); letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--text-faint);
+}
+/*
+ * 英文的侧边导航改 Title Case（每个词首字母大写，像 "Attention Is All You Need"）。
+ *
+ * 原来 `.side-h` 整段 uppercase（FILE / SEARCH / WATCH FOLDERS…），读起来像标签；
+ * 用户 2026-12-12 要的是论文标题那种形态，于是英文下把分组名与子项一起改成 capitalize。
+ *
+ * `capitalize` 只把每个词的**第一个字符**变大写、其余原样 ——
+ * 所以 MP3 / FLAC / SQLite 这类大小写敏感的写法不会被改坏；
+ * 中文与日文没有大小写，这条对它们空转（不必再套语言判断，写了只是把意图写明）。
+ * `.side-name`（用户起的播放列表名）刻意不在列：用户数据不归样式管。
+ */
+:root[lang^="en"] .side-h,
+:root[lang^="en"] .side-label {
+  text-transform: capitalize;
+}
+/*
+ * 豁免：含文件名的标签不能 capitalize。
+ * `capitalize` 按「词」切，Chrome 把 `.` 也当词界 → "config.json" 会变成 "Config.Json"，
+ * 那是文件名，不是散文。这条按 `data-pref` 精确点名，别扩散成「含点的都豁免」——
+ * 以后有新的含文件名的项，照这条加一行就是了。
+ */
+:root[lang^="en"] .s-nav [data-pref="win-config"] .side-label {
+  text-transform: none;
+}
+/* 标题整行是折叠开关。造型照 Obsidian：chevron 在文字左侧 */
+.side-toggle {
+  display: flex; align-items: center; gap: 5px;
+  width: 100%; text-align: left;
+  background: none; border: 0; cursor: pointer;
+  font-family: inherit;
+}
+.side-toggle:hover { color: var(--text-dim); }
+.side-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/*
+ * 折叠 chevron：两条边构成的直角（⌄ / ›），不是实心三角。
+ * 收起时角尖朝右（0°），展开时转 90° 朝下 —— 同一份 path，只转不换图。
+ * 用 SVG 而不是 ▾：那个字形在中文字体里又小又胖，还随字体变。
+ */
+.side-chev {
+  flex: none; width: 10px; height: 10px;
+  color: var(--text-faint);
+  transform: rotate(0deg);
+  transition: transform 0.14s ease, color 0.14s ease;
+}
+.side-chev path {
+  fill: none; stroke: currentColor;
+  stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+}
+.side-chev.open { transform: rotate(90deg); }
+.side-toggle:hover .side-chev { color: var(--text-dim); }
+
+/*
+ * 子树：缩进 + 左边一条竖线（Obsidian 的树线）。
+ *
+ * 竖线的位置不是「标题文字左缘」，而是**chevron 角尖稍右一点**（17px）：
+ * chevron 占 10–20px，旋转 90° 后角尖在 15px 附近。线跑到标题下面的话，
+ * 视觉上就不再是「挂在那个角上」了（用户原话：偏到十万八千里）。
+ */
+.side-group {
+  /* 伪元素要拿它当定位祖先。线从这条边起算，再按 --rail-snap 拨到物理像素。 */
+  position: relative;
+  margin: 1px var(--side-inset-r) 5px var(--side-rail);
+  /* +1px 是给树线让出的位置（原来由 border-left 占着），文字起点保持不变 */
+  padding-left: calc(var(--side-gap) + 1px);
+}
+/*
+ * 树线用**伪元素**画，而不是 border-left。
+ *
+ * 为什么非改不可：线的颜色曾被身下的色块决定 —— 底色实一点就「换了颜色」，淡一点就
+ * 露出原色，两头都试过，没有一个能同时满足「位置对」和「颜色一致」。
+ * 把线抬到 `z-index: 1` 之后，它画在行的背景**之上**，hover 是密是疏、透与不透都无所谓，
+ * 线的颜色永远等于 `--line`。唯一的例外是**选中那一条**：它按方案 E 抬到 2，压在线之上
+ * （见 `.side-group > .side-i.on`）—— 那是刻意的，不是漏掉的。
+ *
+ * `left` 用 --rail-snap 拨到最近的物理像素（0 就是 padding box 左缘，原来 border 的位置），
+ * 宽度是 1 个物理像素（1px / dpr）。
+ * 不要用 transform 去拨：平移会把这条 1px 线糊开，主界面就比选项树粗。
+ */
+.side-group::before {
+  content: '';
+  position: absolute;
+  left: var(--rail-snap, 0px);
+  top: 0;
+  bottom: 0;
+  width: calc(1px / var(--dpr, 1));
+  background: var(--line);
+  z-index: 1;
+  pointer-events: none;
+}
+/*
+ * 组内的行向左探出，正好压住那条竖线的位置：
+ * 平时背景透明；选中 / 悬停时是圆角条，**线从条子上方穿过去**（Obsidian 就是这样）。
+ * 文字起点不变（-extend 的外边距 + extend 的内边距）。
+ */
+.side-group > .side-i,
+.side-group > .side-row,
+.side-group > .side-rename {
+  /* 向左探出到 --side-pill；文字起点不变（-extend + extend） */
+  margin-left: calc(-1 * var(--side-extend));
+  padding-left: var(--side-extend);
+  padding-right: var(--side-inset-r);
+  width: calc(100% + var(--side-extend));
+  border-radius: var(--side-radius);
+}
+.side-i {
+  display: flex; justify-content: space-between; align-items: center;
+  width: 100%; padding: 0 12px; height: calc(26px * var(--pf, 1));
+  font-size: calc(11.5px * var(--pf, 1)); color: var(--text-dim); text-align: left;
+}
+.side-i:hover { background: var(--surface-2); color: var(--text); }
+.side-i.on { color: var(--text); background: var(--sel-bg); }
+/* 组内：悬停 / 选中都用**半透明**底色，树线要从底下透出来 */
+.side-group > .side-i:hover,
+.side-group > .side-row:hover { background: var(--side-hover); }
+.side-group > .side-i.on { background: var(--side-sel); }
+/*
+ * 选中的那一条**抬到树线之上**（方案 E，2026-11-08 定稿）。
+ *
+ * 六个候选都拍过对照图（a 原样 / b 线降不透明度 / c 0.5px / c2 两端淡出 / e 绿块压线）：
+ * 用户看下来深浅两套主题里都是 E 最好看 —— 高亮块是**完整的一块**，线上不再从块里穿过去
+ * 把它切成两半；hover 则保持在线之下（鼠标扫过时线照样连贯，不闪不跳）。
+ *
+ * 代价与取舍：块内的线会被 18% 的绿罩一层，颜色偏绿（深色 46,67,55 / 浅色 195,215,203）。
+ * 这正是想要的效果 —— 线「属于」这一块，而不是浮在它上面。别把这个 z-index 去掉。
+ */
+.side-group > .side-i.on { position: relative; z-index: 2; }
+.side-i em { font-style: normal; color: var(--text-faint); }
+/* 对调虚实：父级改实、子级改虚。字号和缩进不动，只换颜色。选中项仍是实字。 */
+html[data-side-weight="solid"] .side-h { color: var(--text); }
+html[data-side-weight="solid"] .side-i,
+html[data-side-weight="solid"] .side-row { color: var(--text-faint); }
+html[data-side-weight="solid"] .side-i:hover,
+html[data-side-weight="solid"] .side-i.on,
+html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
+/* 列表名可能很长：让名字吃掉剩余宽度并省略，条数永远贴在右边 */
+.side-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 就地改名：与条目同高，边框一亮就知道在编辑 */
+.side-rename { cursor: default; }
+.rename-input {
+  width: 100%; height: 20px; padding: 0 6px;
+  font-size: calc(11.5px * var(--pf, 1)); color: var(--text); background: var(--surface);
+  border: 1px solid var(--accent); border-radius: 3px;
+}
+.side-row {
+  display: flex; justify-content: space-between;
+  width: 100%; padding: 0 12px; height: calc(22px * var(--pf, 1)); align-items: center;
+  font-size: calc(11px * var(--pf, 1)); color: var(--text-dim); text-align: left;
+  border-radius: 0;
+}
+/* 它是一个入口（打开词表编辑器），所以要有可点的反馈；右端数字留到最后 */
+.side-row:hover { background: var(--surface-2); color: var(--text); }
+.warn { color: var(--warn); }
+
+/* 侧栏内联搜索（右键标题 →「搜索…」才出现）：占一行，只过滤标题关键词 */
+.side-search {
+  display: flex; align-items: center; gap: 4px;
+  height: calc(24px * var(--pf, 1));
+  margin-left: calc(-1 * var(--side-extend));
+  padding-left: var(--side-extend);
+  padding-right: var(--side-inset-r);
+  width: calc(100% + var(--side-extend));
+}
+.side-search-input {
+  flex: 1; min-width: 0; height: 20px; padding: 0 6px;
+  font: inherit; font-size: calc(11px * var(--pf, 1)); color: var(--text);
+  background: var(--surface); border: 1px solid var(--line-strong);
+  border-radius: 3px; outline: none;
+}
+.side-search-input:focus { border-color: var(--accent); }
+.side-search-x {
+  flex: none; width: 18px; height: 18px;
+  border: 0; border-radius: 3px; background: transparent;
+  color: var(--text-faint); font-size: calc(13px * var(--pf, 1)); line-height: 1;
+  cursor: pointer;
+}
+.side-search-x:hover { background: var(--surface-2); color: var(--text); }
+.side-empty { padding: 2px 12px 4px; font-size: calc(10.5px * var(--pf, 1)); color: var(--text-faint); }
+
+/*
+ * 侧栏行里的文字：**一行到底，长了就收成三个点**（用户 2026-11-08）。
+ *
+ * 起因：播放列表名可以起得很长，侧栏又有最小宽度 —— 以前那句文字会硬挤压换行，
+ * 而 `.side-i` 的高度是写死的 26px，换来的是「字叠在一起」。
+ * 现在文字自己负责省略，行高/行距永远不变形。
+ *
+ * `min-width: 0` 不能省：flex 子项的默认最小宽度是内容宽度，
+ * 少了它 `text-overflow` 根本不会触发（这是这类 bug 的唯一常见原因）。
+ *
+ * `.side-label` = 固定文案（参与最小宽度测量）；`.side-name` = 用户数据（不参与，
+ * 否则一个超长列表名能把侧栏顶到半屏）。两者的样式一样，只有测量的筛选条件不同。
+ */
+.side-label,
+.side-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+/*
+ * 计数/数字永远不许被压：它是 right 端的锚点，缩了就没有参照物。
+ *
+ * `margin-left: 10px` —— 省略号和数字之间必须留出呼吸（用户 2026-11-08：
+ * 「省略号不要顶到后面的数字」）。`min-width: 2ch` 让一位数和两位数的数字
+ * **左缘对齐**，于是不管计数是 8 还是 18，文字那侧被吃掉多少都一样，
+ * 省略号的终点不会因为数字位数变来变去。
+ */
+.side-i > .num,
+.side-row > .num {
+  flex: none;
+  margin-left: 10px;
+  min-width: 2ch;
+  text-align: right;
+}

@@ -9,10 +9,15 @@ import {
   stepPrefs,
   tplFont,
 } from './playbackPrefs';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue';
 import LibraryView from './views/LibraryView.vue';
+import SideBar from './components/SideBar.vue';
+import { DETAIL_MODULES, useDetailSections } from './composables/useDetailSections';
+import { useDetailEdit } from './composables/useDetailEdit';
+import { DETAIL_EDIT, DETAIL_SECTIONS } from './composables/detailContext';
+import { ALL_PLAYLIST, useSidebar } from './composables/useSidebar';
+import { SIDEBAR } from './composables/sidebarContext';
 import LibraryColsDialog from './components/LibraryColsDialog.vue';
-import ProgressMark from './components/ProgressMark.vue';
 import { applyPanelVars, PANEL_IDS, readPanelFont, writePanelFont, type PanelFont, type PanelId } from './panelFont';
 import { readLibCols, writeLibCols, type LibCol } from './libraryCols';
 import {
@@ -27,9 +32,15 @@ import {
   tokenHex,
 } from './progressState';
 import GridEditor from './views/GridEditor.vue';
-import TagPicker from './components/TagPicker.vue';
 import TransportBar from './components/TransportBar.vue';
-import BarBeatText from './components/BarBeatText.vue';
+import DetailTagList from './components/DetailTagList.vue';
+import DetailCredits from './components/DetailCredits.vue';
+import DetailInstrumentation from './components/DetailInstrumentation.vue';
+import DetailTimeline from './components/DetailTimeline.vue';
+import DetailMeterKey from './components/DetailMeterKey.vue';
+import DetailStructure from './components/DetailStructure.vue';
+import DetailTitle from './components/DetailTitle.vue';
+import DetailHeadMeta from './components/DetailHeadMeta.vue';
 import MenuBar from './components/MenuBar.vue';
 import VocabEditor from './components/VocabEditor.vue';
 import ChordSymbolsEditor from './components/ChordSymbolsEditor.vue';
@@ -48,16 +59,14 @@ import MetaApplyDialog from './components/MetaApplyDialog.vue';
 import { computeStartBars, formatMs, formatMsShort, tickToBarBeatSub, tickToMs } from '@shared/barbeat.js';
 import { movementPrefix, parseMovementOrdinal } from '@shared/movement.js';
 import { TEMPLATE_VARIABLES, templateHasVars, templateSegments } from '@shared/titleTemplate.js';
-import { applyVariable, suggestVariables } from '@shared/templateSuggest.js';
 import { LOCALES, guessLocale } from '@shared/i18n.js';
 import { normalizeScrollbar, scrollbarHotPx } from '@shared/scrollbar.js';
 import { applyScrollbarPref } from './slimscroll';
-import { PERIODS, periodLabel } from '@shared/search.js';
+import { periodLabel } from '@shared/search.js';
 import { classifyDroppedPaths, dropNotice } from '@shared/audiodrop.js';
-import { insertText, pickMode } from '@shared/suggest.js';
 import { meterInfo, meterSystemForLocale } from '@shared/meter.js';
 import { timelineDurationMs } from '@shared/timeline-clock.js';
-import { entryIdOf, entryLabel, genreLabel, genreNameOf, loadVocabLabels, moodDisplay, moodIdOf, moodLabel } from './vocabLabels';
+import { dimLabel, entryLabel, genreLabel, loadVocabLabels } from './vocabLabels';
 import { loadMovementLabels, tempoLabel, termsFromMovementTitle } from './movementLabels';
 import { displayTitleOf, movementOrdinalOf } from './titleTemplate';
 import TemplateEditor from './components/TemplateEditor.vue';
@@ -66,7 +75,6 @@ import {
   allPresets,
   deleteUserPreset,
   isPresetNameTaken,
-  matchPresets,
   saveUserPreset,
   type TemplateScope,
   type TitlePreset,
@@ -102,142 +110,24 @@ const detail = ref<any>(null);
 /** 当前曲目的歌词解析结果（详情面板显示匹配状态用） */
 const lyricDoc = ref<any>({ found: false, file: null, lines: [], instrumental: false, how: 'none' });
 const loading = ref(false);
-/* ---------------- 播放列表 ----------------
- *
- * 「全部曲目」是虚拟的一条（`__all__`），永远等于当前曲库 ——
- * 不把它写成记录，就不用维护一条永远同步不过来的列表。
- * 真正的列表存在 `data/playlists.json`（源），按 trackIds 引用曲目。
- */
-const ALL_PLAYLIST = '__all__';
-const playlists = ref<{ id: string; name: string; trackIds: string[] }[]>([]);
-const activeList = ref<string>(ALL_PLAYLIST);
+/* ---------------- 左侧栏（状态与交互在 useSidebar，模板在 components/SideBar.vue） ---------------- */
+const sidebar = useSidebar({ api, meta, confirmDialog, onAfterToggle: measureSideMinW });
+const {
+  playlists,
+  activeList,
+  loadPlaylists,
+  newPlaylist,
+  plMenu,
+  closePlMenu,
+  plMenuNew,
+  plMenuRename,
+  plMenuSearch,
+  plMenuDelete,
+  plRename,
+  sideCollapsed,
+} = sidebar;
 
-async function loadPlaylists() {
-  try {
-    const doc = await api.playlists.list();
-    playlists.value = Array.isArray(doc?.lists) ? doc.lists : [];
-  } catch (e) {
-    console.error('[playlist] 读取失败', e);
-    playlists.value = [];
-  }
-}
-
-function pickPlaylist(id: string) {
-  activeList.value = id;
-}
-
-/**
- * 进入就地改名：聚焦 + **全选**。
- *
- * 全选是有意的：新建列表时名字是「播放列表 3」，用户想改名就直接打第一个字，
- * 那一个字会把原名整体替换掉；光标落在末尾的话只会变成「播放列表 3我的歌」。
- * 曲目行的改名也是这套（`startRename`）。
- */
-function beginPlRename(id: string) {
-  const pl = playlists.value.find((x) => x.id === id);
-  if (!pl) return;
-  plRename.value = { id: pl.id, text: pl.name };
-  void nextTick(() => {
-    plRenameInput.value?.focus({ preventScroll: true });
-    plRenameInput.value?.select();
-  });
-}
-
-async function newPlaylist() {
-  try {
-    const doc = await api.playlists.create();
-    playlists.value = Array.isArray(doc?.lists) ? doc.lists : playlists.value;
-    const last = playlists.value[playlists.value.length - 1];
-    if (last) {
-      activeList.value = last.id;
-      // 建完直接进改名态（2026-11-13 用户要求）：想改就直接打字，不想改按 Enter / 点别处走人
-      beginPlRename(last.id);
-    }
-  } catch (e) {
-    console.error('[playlist] 新建失败', e);
-  }
-}
-
-/* ---------------- 播放列表的右键菜单 ----------------
- *
- * label 那一整行 + 每个列表项都唤得出来。菜单里必有「新建播放列表」，
- * 在具体列表上右键才有改名 / 删除。
- *
- * 位置用 `position: fixed`（侧栏是滚动容器，绝对定位会跟着滚），
- * 开之前先夹进视口 —— 否则贴着右边缘右键，菜单会有一半在窗口外面。
- */
-const plMenu = ref<null | { x: number; y: number; listId: string | null; section: SideSection }>(null);
-type SideSection = 'library' | 'views' | 'vocab';
-/** 侧栏三块的内联搜索：右键标题 → 「搜索…」才出现，Esc / × 收起 */
-const sideSearchOn = ref<Record<SideSection, boolean>>({ library: false, views: false, vocab: false });
-const sideQuery = ref<Record<SideSection, string>>({ library: '', views: '', vocab: '' });
-const sideSearchEls: Record<SideSection, HTMLInputElement | null> = { library: null, views: null, vocab: null };
-/** 正在就地改名的那一条（`null` = 没有在改名） */
-const plRename = ref<null | { id: string; text: string }>(null);
-const plRenameInput = ref<HTMLInputElement | null>(null);
-
-/** v-for 里的 ref 会被收成数组，用函数 ref 稳定拿单个元素 */
-function setRenameInput(el: any) {
-  plRenameInput.value = (el as HTMLInputElement) ?? null;
-}
-function setSideSearchEl(section: SideSection, el: any) {
-  sideSearchEls[section] = (el as HTMLInputElement) ?? null;
-}
-
-/** 标题关键词匹配：空查询 = 全显示；大小写不敏感，不做分词（用户要的就是「标题里有没有这几个字」） */
-function sideHit(section: SideSection, text: unknown): boolean {
-  const q = sideQuery.value[section].trim().toLowerCase();
-  return !q || String(text ?? '').toLowerCase().includes(q);
-}
-
-const filteredPlaylists = computed(() => playlists.value.filter((pl) => sideHit('library', pl.name)));
-const filteredViews = computed(() => (meta.value?.views ?? []).filter((v: any) => sideHit('views', v.name)));
-const playlistVisibleCount = computed(
-  () => filteredPlaylists.value.length + (sideHit('library', t('sidebar.allTracks')) ? 1 : 0)
-);
-const vocabVisibleCount = computed(() => {
-  const dims = (meta.value?.vocabs ?? []).filter((v: any) => sideHit('vocab', dimLabel(v.dim))).length;
-  const fixed = [t('sidebar.chordSymbols'), t('sidebar.tempoMarkings')].filter((s) => sideHit('vocab', s)).length;
-  return dims + fixed;
-});
-
-function openSideSearch(section: SideSection) {
-  // 搜索框在组里：先展开，再把焦点放进去
-  sideCollapsed.value = { ...sideCollapsed.value, [section]: false };
-  sideSearchOn.value = { ...sideSearchOn.value, [section]: true };
-  sideQuery.value = { ...sideQuery.value, [section]: '' };
-  void nextTick(() => {
-    sideSearchEls[section]?.focus();
-    sideSearchEls[section]?.select();
-  });
-}
-
-function closeSideSearch(section: SideSection) {
-  sideSearchOn.value = { ...sideSearchOn.value, [section]: false };
-  sideQuery.value = { ...sideQuery.value, [section]: '' };
-}
-
-function openPlMenu(ev: MouseEvent, listId: string | null, section: SideSection = 'library') {
-  ev.preventDefault();
-  ev.stopPropagation();
-  const w = 190;
-  // 播放列表：新建 + （列表项上）改名 / 删除 + 搜索；另外两块只有一项「搜索…」
-  const h = section !== 'library' ? 34 : listId ? 142 : 76;
-  const x = Math.max(4, Math.min(ev.clientX, window.innerWidth - w - 4));
-  const y = Math.max(4, Math.min(ev.clientY, window.innerHeight - h - 4));
-  plMenu.value = { x, y, listId, section };
-}
-
-function closePlMenu() {
-  plMenu.value = null;
-}
-
-function plMenuSearch() {
-  const m = plMenu.value;
-  closePlMenu();
-  if (m) openSideSearch(m.section);
-}
-
+/** 侧栏播放列表菜单与曲目行菜单共用的关闭逻辑（保留在 App：还要一起关别的菜单） */
 /**
  * 点菜单外面就关（菜单自己 `@pointerdown.stop`，这里天然只处理外面）。
  * 侧栏的播放列表菜单和曲目行的菜单共用这一个监听 —— 别为每种菜单再挂一条 window 监听，
@@ -258,55 +148,6 @@ function onPlMenuKey(ev: KeyboardEvent) {
   if (trackMenu.value) closeTrackMenu();
   if (recMenu.value) closeRecMenu();
   if (plRename.value) plRename.value = null;
-}
-
-function plMenuNew() {
-  closePlMenu();
-  void newPlaylist();
-}
-
-function plMenuRename() {
-  const m = plMenu.value;
-  closePlMenu();
-  const pl = m?.listId ? playlists.value.find((x) => x.id === m.listId) : null;
-  if (!pl) return;
-  beginPlRename(pl.id);
-}
-
-/** Enter / 失焦都会走到这里；`plRename` 先清空，所以第二次进来什么都不做 */
-async function commitRename() {
-  const r = plRename.value;
-  if (!r) return;
-  plRename.value = null;
-  const name = String(r.text ?? '').trim();
-  const cur = playlists.value.find((x) => x.id === r.id);
-  if (!name || !cur || cur.name === name) return;
-  try {
-    const doc = await api.playlists.rename(r.id, name);
-    if (Array.isArray(doc?.lists)) playlists.value = doc.lists;
-  } catch (e) {
-    console.error('[playlist] 改名失败', e);
-  }
-}
-
-async function plMenuDelete() {
-  const m = plMenu.value;
-  closePlMenu();
-  const pl = m?.listId ? playlists.value.find((x) => x.id === m.listId) : null;
-  if (!pl) return;
-  // 删列表是「不可撤销」的那一类（歌曲本身不动，但列表关系没了），先问一句
-  const ok = await confirmDialog(
-    t('sidebar.deletePlaylist'),
-    t('sidebar.deletePlaylistAsk', { name: pl.name })
-  );
-  if (!ok) return;
-  try {
-    const doc = await api.playlists.remove(pl.id);
-    if (Array.isArray(doc?.lists)) playlists.value = doc.lists;
-    if (activeList.value === pl.id) activeList.value = ALL_PLAYLIST;
-  } catch (e) {
-    console.error('[playlist] 删除失败', e);
-  }
 }
 
 /* ---------------- 曲目行的右键菜单 ----------------
@@ -569,26 +410,6 @@ function recMenuReveal() {
   api.showItem?.(p);
 }
 
-/** 侧栏四块的展开 / 收起（默认全展开，状态记在本地） */const sideCollapsed = ref<Record<string, boolean>>(readSideCollapsed());
-function readSideCollapsed(): Record<string, boolean> {
-  try {
-    const raw = JSON.parse(localStorage.getItem('ma-side-collapsed') || '{}');
-    return raw && typeof raw === 'object' ? raw : {};
-  } catch {
-    return {};
-  }
-}
-function toggleSide(key: string) {
-  const next = { ...sideCollapsed.value, [key]: !sideCollapsed.value[key] };
-  sideCollapsed.value = next;
-  try {
-    localStorage.setItem('ma-side-collapsed', JSON.stringify(next));
-  } catch {
-    /* 隐私模式写不进去，本次会话内仍然生效 */
-  }
-  // 展开后多出一批文案，最小宽度要重算（折叠时只许变大，见 measureSideMinW）
-  void nextTick(measureSideMinW);
-}
 
 /* 底部网格面板（DAW 的 lower zone）：可拖高度、可关、可弹独立窗口 */
 const panelOpen = ref(localStorage.getItem('ma-panel-open') !== '0');
@@ -3560,16 +3381,6 @@ const neteaseUrl = computed<string | null>(
 );
 
 /**
- * 标签维度的显示名。文案在词典里，键是 `dim.<维度>`；
- * 库里出现词典没收录的新维度就原样显示，不做丢弃。
- */
-const DIM_KEYS = new Set(['instrument', 'instrument_technique', 'composition', 'genre', 'period', 'mood', 'form', 'composition_type']);
-
-function dimLabel(dim: string) {
-  return DIM_KEYS.has(dim) ? t(`dim.${dim}`) : dim;
-}
-
-/**
  * 标签按维度分好，模板里按模块取（作曲技法一块、乐器组合里再分乐器/演奏技法）。
  * 以前是一个「标签」大块按 dim 顺序平铺 —— 结果作曲技法和乐器混在一处，
  * 和详情面板的语义顺序对不上。
@@ -3659,305 +3470,25 @@ function shownTitleOf(row: any): string {
   );
 }
 
-/* ---- 详情面板的模块显隐（右键空白处开关） ----
- *
- * 为什么不做「统一结构」：档案的详略本来就不一样 —— 神鹿谣有五段调性、三个段落标签，
- * 灰ト祈リ 一个调性都没写。硬撑成同一套骨架只会到处是「—」。
- * 所以结构固定成一套**模块清单**，但每一首可以自己决定显示哪几块；
- * 状态按 trackId 记在 localStorage，换曲目各记各的，不动数据库。
+/*
+ * 详情面板的模块 / 字段显隐 + 右键菜单状态整组抽在 composable 里（见 composables/useDetailSections.ts）。
+ * 这里只把 App 的数据传进去：当前曲目 id、详情、制作名单、网易云链接。
  */
-const DETAIL_MODULES: { id: string; labelKey: string }[] = [
-  { id: 'progress', labelKey: 'detail.progress' },
-  { id: 'subtitle', labelKey: 'detail.subtitle' },
-  { id: 'aliases', labelKey: 'detail.alias' },
-  { id: 'moods', labelKey: 'dim.mood' },
-  { id: 'meter', labelKey: 'detail.meterBpm' },
-  { id: 'key', labelKey: 'detail.key' },
-  { id: 'credits', labelKey: 'detail.credits' },
-  { id: 'composition', labelKey: 'dim.composition' },
-  { id: 'instrumentation', labelKey: 'detail.instrumentation' },
-  /** 体裁与结构：夹在「谁在演奏」和「时间轴」之间 —— 先说作品是什么、怎么长，再看逐段 */
-  { id: 'structure', labelKey: 'detail.structure' },
-  { id: 'timeline', labelKey: 'detail.timeline' },
-  { id: 'sources', labelKey: 'detail.sources' },
-];
-
-const HIDDEN_KEY = 'ma-detail-hidden';
-
-function readHidden(): Record<string, string[]> {
-  try {
-    const raw = JSON.parse(localStorage.getItem(HIDDEN_KEY) || '{}');
-    return raw && typeof raw === 'object' ? raw : {};
-  } catch {
-    /* 存坏了就当没设置过，别让详情面板打不开 */
-    return {};
-  }
-}
-
-const hiddenModules = ref<Record<string, string[]>>(readHidden());
-
-function writeHidden(next: Record<string, string[]>) {
-  hiddenModules.value = next;
-  try {
-    localStorage.setItem(HIDDEN_KEY, JSON.stringify(next));
-  } catch {
-    /* 隐私模式写不进去，本次会话内仍然生效 */
-  }
-}
-
-type DetailFieldDef = { id: string; label: string };
-
-/**
- * 每个模块细分到字段（右键菜单的子菜单）。
- * 只列当前曲目真正会出现的字段：制作名单按已有条目、体裁与结构按「作品 / 乐章」
- * 分两套、没有网易云链接就不列网易云；`meter` / `bpm` 在模板里是分开的两项。
- */
-const detailFields = computed<Record<string, DetailFieldDef[]>>(() => {
-  const d = detail.value;
-  const credits: DetailFieldDef[] = (creditRows.value.length
-    ? creditRows.value
-    : [{ key: 'composer', label: t('credit.composer') }]
-  ).map((c) => ({ id: c.key, label: c.label }));
-  const structure: DetailFieldDef[] = d?.parentId
-    ? [
-        { id: 'compositionType', label: t('detail.compositionType') },
-        { id: 'form', label: t('detail.form') },
-        { id: 'subType', label: t('detail.subType') },
-        { id: 'tempoTerm', label: t('detail.tempoTerm') },
-      ]
-    : [
-        { id: 'compositionType', label: t('detail.compositionType') },
-        { id: 'form', label: t('detail.form') },
-        { id: 'formNumber', label: t('detail.formNumber') },
-        { id: 'opusNumber', label: t('detail.opusNumber') },
-      ];
-  const sources: DetailFieldDef[] = [
-    ...(neteaseUrl.value ? [{ id: 'netease', label: t('detail.netease') }] : []),
-    { id: 'recordings', label: t('rec.title') },
-    { id: 'covers', label: t('detail.cover') },
-    { id: 'lyrics', label: t('detail.lyrics') },
-  ];
-  return {
-    progress: [{ id: 'progress', label: t('detail.progress') }],
-    subtitle: [{ id: 'subtitle', label: t('detail.subtitle') }],
-    aliases: [{ id: 'aliases', label: t('detail.alias') }],
-    moods: [{ id: 'moods', label: t('dim.mood') }],
-    meter: [
-      { id: 'meter', label: t('detail.meterOnly') },
-      { id: 'bpm', label: t('detail.bpmOnly') },
-    ],
-    key: [{ id: 'keys', label: t('detail.key') }],
-    credits,
-    composition: [{ id: 'composition', label: t('dim.composition') }],
-    instrumentation: [
-      { id: 'instrumentationAbstract', label: t('detail.instrumentationAbstract') },
-      { id: 'instruments', label: t('detail.instruments') },
-      { id: 'instrumentTech', label: t('detail.instrumentTech') },
-    ],
-    structure,
-    timeline: [{ id: 'timeline', label: t('detail.timeline') }],
-    sources,
-  };
-});
-
-function moduleFields(id: string): DetailFieldDef[] {
-  return detailFields.value[id] ?? [];
-}
-
-function fieldIdsOf(id: string): string[] {
-  return moduleFields(id).map((f) => f.id);
-}
-
-const hiddenSet = computed(() => new Set(hiddenModules.value[selectedId.value ?? ''] ?? []));
-
-type SectionState = 'on' | 'off' | 'partial';
-
-/**
- * 模块勾选状态：全显示 = ✓，全隐藏 = 空，部分字段隐藏 = 方框里套方块。
- * 完成度是特例：默认不显示，显式写上 `+progress` 才显示，和其它「关掉才隐藏」相反。
- */
-function sectionState(id: string): SectionState {
-  if (id === 'progress') return hiddenSet.value.has('+progress') ? 'on' : 'off';
-  if (hiddenSet.value.has(id)) return 'off';
-  const ids = fieldIdsOf(id);
-  if (!ids.length) return 'on';
-  const shown = ids.filter((f) => !hiddenSet.value.has(`${id}.${f}`)).length;
-  if (shown === 0) return 'off';
-  return shown === ids.length ? 'on' : 'partial';
-}
-
-/** 模块是否出现（全隐藏就不占版面，免得留下空标题） */
-const showSection = (id: string) => sectionState(id) !== 'off';
-
-/** 单个字段是否显示（所属模块整块隐藏或全关时一律不显示） */
-const showField = (modId: string, fieldId: string) => {
-  if (!showSection(modId)) return false;
-  if (modId === 'progress') return hiddenSet.value.has('+progress');
-  if (hiddenSet.value.has(`${modId}.${fieldId}`)) return false;
-  return true;
-};
-
-const visibleCreditRows = computed(() =>
-  creditRows.value.filter((c) => showField('credits', c.key))
-);
-
-function writeMarks(key: string, cur: Set<string>) {
-  writeHidden({ ...hiddenModules.value, [key]: [...cur] });
-}
-
-function toggleSection(id: string) {
-  const key = selectedId.value ?? '';
-  const cur = new Set(hiddenModules.value[key] ?? []);
-  const st = sectionState(id);
-  if (id === 'progress') {
-    if (st === 'on') cur.delete('+progress');
-    else cur.add('+progress');
-  } else if (st === 'on') {
-    // 整块关掉：清掉零散的字段隐藏记录，重新勾上时恢复全部字段
-    for (const f of fieldIdsOf(id)) cur.delete(`${id}.${f}`);
-    cur.add(id);
-  } else {
-    // 半选 / 全隐藏 → 全部显示
-    cur.delete(id);
-    for (const f of fieldIdsOf(id)) cur.delete(`${id}.${f}`);
-  }
-  writeMarks(key, cur);
-}
-
-/** 子菜单里点一个字段：独立开关；整块隐藏时点它 = 只把这一项露出来（半选） */
-function toggleField(modId: string, fieldId: string) {
-  if (modId === 'progress') {
-    toggleSection('progress');
-    return;
-  }
-  const key = selectedId.value ?? '';
-  const cur = new Set(hiddenModules.value[key] ?? []);
-  const fields = fieldIdsOf(modId);
-  if (cur.has(modId)) {
-    cur.delete(modId);
-    for (const f of fields) {
-      if (f === fieldId) cur.delete(`${modId}.${f}`);
-      else cur.add(`${modId}.${f}`);
-    }
-  } else {
-    const mark = `${modId}.${fieldId}`;
-    if (cur.has(mark)) cur.delete(mark);
-    else cur.add(mark);
-    // 所有字段都被单独关掉 = 整块隐藏，收回模块级标记里
-    if (fields.length && fields.every((f) => cur.has(`${modId}.${f}`))) {
-      for (const f of fields) cur.delete(`${modId}.${f}`);
-      cur.add(modId);
-    }
-  }
-  writeMarks(key, cur);
-}
-
-function resetSections() {
-  const key = selectedId.value ?? '';
-  writeHidden({ ...hiddenModules.value, [key]: ['+progress'] });
-}
-
-/** 右键菜单状态：坐标 + 子菜单开合 / 钉住 / 展开方向 */
-type CtxMenuState = {
-  x: number;
-  y: number;
-  /** 当前显示子菜单的模块 id */
-  openSub: string | null;
-  /** 点父项或子项后钉住：不跟悬停切换，直到点菜单外 */
-  pinned: boolean;
-  side: 'left' | 'right';
-  /** 子菜单纵向微调（防止展开后超出视口下缘） */
-  subShift: number;
-};
-
-const ctxMenu = ref<CtxMenuState | null>(null);
-const SUB_W = 180;
-
-function onDetailContextMenu(e: MouseEvent) {
-  // 只认「空白处」：按钮 / 输入框 / 标签 / 表格 / 标题都有自己的右键语义，
-  // 在这些地方弹模块菜单会挡掉（比如将来给标签留的右键）
-  const el = e.target as HTMLElement | null;
-  if (el?.closest('button, input, select, textarea, a, .tag, table, .d-head h2')) return;
-  // 菜单高约 320px、宽 190px：贴着窗口边右键时往里收，别被裁掉
-  ctxMenu.value = {
-    x: Math.max(4, Math.min(e.clientX, window.innerWidth - 200)),
-    y: Math.max(4, Math.min(e.clientY, window.innerHeight - 340)),
-    openSub: null,
-    pinned: false,
-    side: 'left',
-    subShift: 0,
-  };
-}
-
-/** 子菜单展开后量一次：下方放不下就往回抬，贴住视口下缘以内 */
-function clampSubMenu() {
-  const st = ctxMenu.value;
-  if (!st || !st.openSub) return;
-  const sub = document.querySelector('.detail-menu .ctx-sub') as HTMLElement | null;
-  if (!sub) return;
-  const sr = sub.getBoundingClientRect();
-  const vh = window.innerHeight;
-  let dy = 0;
-  if (sr.bottom > vh - 8) dy -= sr.bottom - (vh - 8);
-  if (sr.top + dy < 8) dy += 8 - (sr.top + dy);
-  if (Math.abs(dy) > 0.5) st.subShift += dy;
-}
-
-/** 打开某个模块的子菜单；钉住后只有 force（点击）才换 */
-function showSubFor(id: string, force = false) {
-  const st = ctxMenu.value;
-  if (!st) return;
-  if (st.pinned && !force) return;
-  const menuEl = document.querySelector('.detail-menu') as HTMLElement | null;
-  const mr = menuEl?.getBoundingClientRect();
-  const side: 'left' | 'right' = mr && window.innerWidth - mr.right >= SUB_W + 10 ? 'right' : 'left';
-  if (st.openSub !== id || st.side !== side) {
-    st.openSub = id;
-    st.side = side;
-    st.subShift = 0;
-  }
-  void nextTick(() => clampSubMenu());
-}
-
-function onModuleHover(id: string) {
-  showSubFor(id);
-}
-
-function onModuleLeave(id: string) {
-  const st = ctxMenu.value;
-  if (!st || st.pinned) return;
-  if (st.openSub === id) st.openSub = null;
-}
-
-/**
- * 点父项：
- * - 已经钉住某个子菜单时，点「别的」父项只切换子菜单并继续钉住，不动它的勾选；
- * - 再点一下当前这个父项（或菜单还没钉住时直接点）才开关模块。
- */
-function onModuleClick(id: string) {
-  const st = ctxMenu.value;
-  if (!st) return;
-  if (st.pinned && st.openSub !== id) {
-    showSubFor(id, true);
-    return;
-  }
-  toggleSection(id);
-  st.pinned = true;
-  showSubFor(id, true);
-}
-
-/** 点子菜单项：切单个字段，子菜单保持钉住 */
-function onFieldClick(modId: string, fieldId: string) {
-  toggleField(modId, fieldId);
-  const st = ctxMenu.value;
-  if (!st) return;
-  st.pinned = true;
-  showSubFor(modId, true);
-}
-
-function closeCtxMenu() {
-  ctxMenu.value = null;
-}
+const detailSections = useDetailSections({ trackId: selectedId, detail, creditRows, neteaseUrl });
+provide(DETAIL_SECTIONS, detailSections);
+const {
+  moduleFields,
+  sectionState,
+  showSection,
+  showField,
+  resetSections,
+  ctxMenu,
+  onDetailContextMenu,
+  onModuleHover,
+  onModuleLeave,
+  onModuleClick,
+  onFieldClick,
+} = detailSections;
 
 /** 点别处关掉（菜单内部 stopPropagation，不会误关） */
 function onDocPointerDown(ev?: PointerEvent) {
@@ -4594,593 +4125,41 @@ async function clearShownLyrics() {
   await loadLyricsForActive();
 }
 
-/* ---- 详情面板的就地编辑（双击值 → 输入框 → Enter/失焦保存） ----
- *
- * 为什么双击而不是常驻输入框：详情面板首先是「读」的地方，
- * 满屏 input 会把 15px 的标题、调性链、制作名单压成一张表单。
- * 双击是明确的「我要改这一项」，改完立刻回到只读，版式不跳。
- *
- * 哪些字段可改，由 TrackPatch 决定（见 shared/types.ts）：
- * 标题 / 附注 / 别名 / 情绪 / 时期 / 拍号 / 速度 / 调性链 / 制作名单 / 编制摘要。
+/*
+ * 详情面板的就地编辑（双击值 → 输入框 → Enter/失焦保存）整组抽在 composable 里
+ * （见 composables/useDetailEdit.ts）。这里只把 App 的状态和回调传进去。
  */
-type EditField =
-  | 'title'
-  | 'subtitle'
-  | 'aliases'
-  | 'moods'
-  | 'period'
-  | 'genre'
-  | 'compositionType'
-  | 'form'
-  | 'formNumber'
-  | 'opusNumber'
-  | 'subType'
-  | 'tempoTerm'
-  | 'album'
-  | 'albumNo'
-  | 'work'
-  | 'movementNo'
-  | 'meter'
-  | 'bpm'
-  | 'keys'
-  | 'instrumentationAbstract'
-  | `credit:${string}`;
+const detailEdit = useDetailEdit({
+  trackId: selectedId,
+  detail,
+  workText,
+  workOptions,
+  message,
+  api,
+  askNewWork,
+  loadRows,
+});
+provide(DETAIL_EDIT, detailEdit);
+const {
+  editField,
+  editDraft,
+  editSaving,
+  editInputEl,
+  startEdit,
+  cancelEdit,
+  onFieldKey,
+  onFieldInput,
+  onFieldCaret,
+  applyFieldSug,
+  fieldSug,
+  fieldSugOpen,
+  fieldSugActive,
+  commitOnEnter,
+  commitOnBlur,
+} = detailEdit;
 
-const editField = ref<EditField | null>(null);
-const editDraft = ref('');
-const editSaving = ref(false);
-const editInputEl = ref<HTMLInputElement | null>(null);
-/**
- * 详情里所有可编辑字段共用一个 ref 名。Vue 在**多个同名 ref** 同时存在于模板时
- * 会把它收成数组（新增作品编号 / 子体裁四行之后冒烟撞到了 `focus is not a function`）。
- * 这里统一取「第一个还活着的元素」，调用处不再关心它是单个还是数组。
- */
-function editInput(): HTMLInputElement | null {
-  const v = editInputEl.value as unknown;
-  if (Array.isArray(v)) return (v.find(Boolean) as HTMLInputElement) ?? null;
-  return (v as HTMLInputElement) ?? null;
-}
-/** Esc 取消后 input 还会 blur 一次，别让那次 blur 把原值又提交一遍 */
-let editCancelled = false;
-
-/** 进入编辑态时的初始文本：界面看到什么就编辑什么，不做隐藏格式 */
-function fieldValue(field: EditField): string {
-  const d = detail.value;
-  if (!d) return '';
-  switch (field) {
-    case 'title':
-      return d.title ?? '';
-    case 'subtitle':
-      return d.subtitle ?? '';
-    case 'aliases':
-      return (d.aliases ?? []).join(' / ');
-    case 'moods':
-      // 编辑的是中文标签（怀旧 / 神秘），保存时再按词表翻回英文枚举
-      return (d.moods ?? []).map((m: string) => moodDisplay(m, locale.value)).join(', ');
-    case 'period':
-      // 编辑的是「浪漫主义」这种显示名，保存时再翻回 romantic
-      return d.period ? periodLabel(d.period, locale.value) : '';
-    case 'genre':
-      // 编辑的是「爵士」这种显示名，保存时再翻回词条 name（Jazz）
-      return genreLabel(d.genre, locale.value);
-    case 'compositionType':
-      // 同上：编辑显示名，保存时翻回词条 id（symphony）
-      return entryLabel('composition_type', d.compositionType, locale.value);
-    case 'form':
-      return entryLabel('form', d.form, locale.value);
-    case 'formNumber':
-      return d.formNumber ?? '';
-    case 'opusNumber':
-      // 编辑时显示档案里的原值（N/A 就是 N/A），「不适用」只是中文界面的读法
-      return d.opusNumber ?? '';
-    case 'subType':
-      return entryLabel('composition_type', d.subType, locale.value);
-    case 'tempoTerm':
-      return tempoLabel(d.tempoTerm, locale.value);
-    case 'album':
-      return d.album ?? '';
-    case 'albumNo':
-      return d.albumTrackNo == null ? '' : String(d.albumTrackNo);
-    case 'work':
-      return workText.value;
-    case 'movementNo':
-      return d.movementNo == null ? '' : String(d.movementNo);
-    case 'meter':
-      // 未标注 = 空串，编辑框里是空的；placeholder 仍提示「如 4/4」
-      return d.meter ?? '';
-    case 'bpm':
-      return d.bpm == null ? '' : String(d.bpm);
-    case 'keys':
-      return (d.keys ?? []).join(' → ');
-    case 'instrumentationAbstract':
-      return d.instrumentationAbstract ?? '';
-    default:
-      return d.credits?.[field.slice('credit:'.length)] ?? '';
-  }
-}
-
-async function startEdit(field: EditField) {
-  if (!detail.value || editSaving.value) return;
-  editCancelled = false;
-  closeFieldSug();
-  editDraft.value = fieldValue(field);
-  editField.value = field;
-  await nextTick();
-  const el = editInput();
-  el?.focus();
-  el?.select();
-}
-
-function cancelEdit() {
-  editCancelled = true;
-  editField.value = null;
-  closeFieldSug();
-}
-
-/* ---- 字段补全：流派 / 情绪 ----
- *
- * 这两个字段是「从词表里挑」，不是自由输入，所以编辑框要带下拉：
- * 来源是 api.tags.suggest（词表 → tag 缓存），中文名、英文名、别名、译名都认。
- *
- * 键盘语义：**完全相等的候选照样留着**（它就是用户此刻想要的那一条），
- * 采纳之后文本没变 → 那一次回车直接落库；采纳会改文本（敲的是别名 / 缩写 / 另一种语言）
- * → 那一次回车只采纳，再回车才保存。判断在 shared/suggest.js 的 pickMode 里，
- * 不要在这里再写一套 toLowerCase 比较：两套归一化规则会在全角括号这类边角上打架。
- */
-const fieldSug = ref<any[]>([]);
-const fieldSugActive = ref(0);
-const fieldSugOpen = ref(false);
-/** 编辑框里的光标位置：变量补全按光标前的词匹配（预设仍看整条输入） */
-const fieldCaret = ref(0);
-let fieldSugTimer: any = null;
-
-/** 哪个编辑字段有词表可补；其余字段（曲名、拍号…）返回 null */
-function suggestDim(field: EditField | null): string | null {
-  if (field === 'title') return 'template';
-  if (field === 'work') return 'work';
-  if (field === 'moods') return 'mood';
-  if (field === 'genre') return 'genre';
-  if (field === 'compositionType') return 'composition_type';
-  if (field === 'form') return 'form';
-  // 乐章的子体裁（Menuetto / 小步舞曲）也是从体裁树里挑，不另立词表
-  if (field === 'subType') return 'composition_type';
-  return null;
-}
-
-/** 光标所在的那一段：情绪是逗号分隔的多值，流派是单值 */
-function fieldTailToken(s: string) {
-  const m = /(?:^|[,，;；])\s*([^,，;；]*)$/.exec(s);
-  return (m ? m[1] : s).trim();
-}
-
-/** 标题模板补全看整条输入；其它词表字段只看光标所在的那一段 */
-function fieldToken(field: EditField | null, value: string): string {
-  return field === 'title' || field === 'work' ? String(value ?? '').trim() : fieldTailToken(value);
-}
-
-function closeFieldSug() {
-  clearTimeout(fieldSugTimer);
-  fieldSugOpen.value = false;
-  fieldSug.value = [];
-  fieldSugActive.value = 0;
-}
-
-async function refreshFieldSug() {
-  const dim = suggestDim(editField.value);
-  if (!dim) {
-    closeFieldSug();
-    return;
-  }
-  const token = fieldToken(editField.value, editDraft.value);
-  if (!token) {
-    closeFieldSug();
-    return;
-  }
-  if (dim === 'template') {
-    /*
-     * 标题补全有两类，顺序就是优先级：
-     *   1. 预设（`for_Classical_Opus`）—— 整条替换，用户敲的就是它的名字；
-     *   2. 模板变量（`c` / `%c` / `Cp` → `%{Composer}`）—— 插在光标处。
-     */
-    const vars = suggestVariables(editDraft.value, fieldCaret.value, 6).map((item) => ({
-      id: `var:${item.key}`,
-      name: item.label,
-      desc: item.desc,
-      variable: true,
-      item,
-    }));
-    const list = matchPresets(token, 'title').map((preset) => ({
-      id: preset.id,
-      name: preset.name,
-      template: preset.template,
-      preset,
-    }));
-    // 回来时用户可能已经接着敲了：对不上就丢掉
-    if (fieldToken(editField.value, editDraft.value) !== token) return;
-    fieldSug.value = [...list, ...vars].slice(0, 8);
-    // 预设会整条替换标题：默认不高亮，必须 ↓ / 鼠标选中才采纳
-    fieldSugActive.value = -1;
-    fieldSugOpen.value = fieldSug.value.length > 0;
-    return;
-  }
-  if (dim === 'work') {
-    /*
-     * 所属作品：候选来自所有顶层作品 / 独立曲目（`workOptions`，不受当前搜索过滤影响）。
-     * 显示的是标题模板**展开后**的标题；模板一个变量都没换上时 displayTitleOf 会退回原文。
-     */
-    const q = token.toLowerCase();
-    const scored = (workOptions.value ?? [])
-      .map((w: any) => ({ id: w.id, name: displayTitleOf(w, locale.value), work: true }))
-      .filter((o: any) => !!o.name)
-      .map((o: any) => {
-        const n = o.name.toLowerCase();
-        const score = n === q ? 0 : n.startsWith(q) ? 1 : n.includes(q) ? 2 : 99;
-        return { ...o, score };
-      })
-      .filter((o: any) => o.score < 99)
-      .sort((a: any, b: any) => a.score - b.score);
-    if (editField.value !== 'work' || fieldToken(editField.value, editDraft.value).toLowerCase() !== q) return;
-    fieldSug.value = scored.slice(0, 8);
-    fieldSugActive.value = fieldSug.value.length ? 0 : -1;
-    fieldSugOpen.value = fieldSug.value.length > 0;
-    return;
-  }
-  const list = await api.tags.suggest(dim, token);
-  // 回来时用户可能已经接着敲了：词对不上就丢掉，别把旧候选贴到新输入上
-  if (suggestDim(editField.value) !== dim || fieldToken(editField.value, editDraft.value) !== token) return;
-  // 不筛掉「和输入完全一样」的那条！以前这里 filter 掉它，剩下的全是编辑距离≤2 的近似项，
-  // 下拉默认高亮第一条 → 打「神秘」按回车会被换成「悲伤」。
-  // 后端已按 exact(100) > alias(96) > 前缀(80) > 子串(60) > 模糊 排序，正主永远在第一条。
-  fieldSug.value = (list ?? []).slice(0, 8);
-  fieldSugActive.value = 0;
-  fieldSugOpen.value = fieldSug.value.length > 0;
-}
-
-/* 只在用户真的敲键时才去查：startEdit 填初值、采纳候选都改 editDraft，
-   那两次不该把下拉又弹出来（否则刚打开编辑框就会闪一层候选） */
-/** 点/拖到别的字符上：变量补全按新的 caret 算 */
-function onFieldCaret() {
-  const el = editInput();
-  if (el) fieldCaret.value = el.selectionStart ?? editDraft.value.length;
-}
-
-function onFieldInput() {
-  // 变量补全认的是「光标前那个词」，所以每次输入都记一下 caret
-  const el = editInput();
-  if (el) fieldCaret.value = el.selectionStart ?? editDraft.value.length;
-  clearTimeout(fieldSugTimer);
-  if (!suggestDim(editField.value)) return;
-  fieldSugTimer = setTimeout(() => void refreshFieldSug(), 110);
-}
-
-/** 采纳候选：把光标所在那一段换成词条名（中文界面用中文显示名，英文界面用规范名） */
-function applyFieldSug(s: any) {
-  // 组合刚结束那一帧 v-model 可能还没跟上，先以输入框真实值为准
-  const el = editInput();
-  if (el && typeof el.value === 'string') editDraft.value = el.value;
-  // 模板变量：插在光标处（`%c` / `Cp` 那一段被替换掉），不碰标题其余部分
-  if (s?.variable) {
-    const next = applyVariable(editDraft.value, s.item);
-    editDraft.value = next.text;
-    fieldCaret.value = next.caret;
-    closeFieldSug();
-    void nextTick(() => {
-      const el2 = editInput();
-      el2?.focus();
-      el2?.setSelectionRange?.(next.caret, next.caret);
-    });
-    return;
-  }
-  // 预设名补全：整条标题换成模板原文，不是把名字塞进某个词的位置
-  if (s?.preset) {
-    editDraft.value = String(s.preset.template ?? '');
-    closeFieldSug();
-    void nextTick(() => {
-      const el2 = editInput();
-      el2?.setSelectionRange?.(editDraft.value.length, editDraft.value.length);
-    });
-    return;
-  }
-  // 所属作品：候选是展开后的作品标题，整段替换（不做词表那种逗号分段）
-  if (s?.work) {
-    editDraft.value = String(s.name ?? '');
-    closeFieldSug();
-    void nextTick(() => {
-      const el2 = editInput();
-      el2?.focus();
-      el2?.setSelectionRange?.(editDraft.value.length, editDraft.value.length);
-    });
-    return;
-  }
-  const raw = editDraft.value;
-  const m = /(?:^|[,，;；])(\s*)([^,，;；]*)$/.exec(raw);
-  const head = m ? raw.slice(0, raw.length - m[2].length) : '';
-  const text = insertText(s, locale.value);
-  editDraft.value = `${head}${text}`;
-  closeFieldSug();
-  void nextTick(() => {
-    const el2 = editInput();
-    el2?.setSelectionRange?.(editDraft.value.length, editDraft.value.length);
-  });
-}
-
-/**
- * 流派 / 情绪编辑框的键盘：↑↓ 选、Enter 采纳或保存、Esc 取消。
- *
- * 「采纳」还是「保存」由 pickMode 决定：采纳后文本不变（敲的就是候选本身）→ 直接保存，
- * 免得用户觉得第一下回车什么都没发生；会改文本才两段式。
- */
-function onFieldKey(ev: KeyboardEvent) {
-  // 组合期：↑↓ 是输入法翻页、Enter 是确认候选词，全都不能拦
-  if (isComposing(ev)) return;
-
-  if (fieldSugOpen.value && fieldSug.value.length) {
-    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
-      ev.preventDefault();
-      const n = fieldSug.value.length;
-      const step = ev.key === 'ArrowDown' ? 1 : -1;
-      fieldSugActive.value = (fieldSugActive.value + step + n) % n;
-      return;
-    }
-  }
-  if (ev.key === 'Enter') {
-    ev.preventDefault();
-    // 先取真实值再算 token：组合刚结束时 editDraft 还是旧的，会比错对象（静默换字）
-    const el = ev.target as HTMLInputElement | null;
-    if (el && typeof el.value === 'string') editDraft.value = el.value;
-    const hit = fieldSugOpen.value && fieldSug.value.length ? fieldSug.value[fieldSugActive.value] : null;
-    if (hit?.work) {
-      editDraft.value = String(hit.name ?? '');
-      closeFieldSug();
-      void commitEdit();
-      return;
-    }
-    if (hit?.variable || hit?.preset) {
-      applyFieldSug(hit);
-      return;
-    }
-    if (hit && pickMode(fieldToken(editField.value, editDraft.value), hit, locale.value) === 'adopt') {
-      applyFieldSug(hit);
-      return;
-    }
-    void commitEdit();
-    return;
-  }
-  if (ev.key === 'Escape') {
-    ev.preventDefault();
-    cancelEdit();
-  }
-}
-
-/** 中文时期写成规范值；认不出就是错输入（时期是定死的枚举，不收新词） */
-function toPeriodId(s: string) {
-  const k = s.trim().toLowerCase();
-  return PERIODS.find((p: any) => p.terms.some((x: string) => x.toLowerCase() === k))?.id ?? null;
-}
-
-const splitList = (v: string, re: RegExp) =>
-  v
-    .split(re)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-async function commitEdit() {
-  if (editCancelled) {
-    editCancelled = false;
-    return;
-  }
-  const field = editField.value;
-  if (!field) return;
-  // 先退出编辑态：blur 与 Enter 可能都会走到这里，第二次必须什么都不做
-  editField.value = null;
-  closeFieldSug();
-  await saveEdit(field, editDraft.value);
-}
-
-/**
- * 回车提交。**必须走这里，不能直接 @keydown.enter="commitEdit"。**
- *
- * 用中文输入法时，按 Enter「确认候选词」那一下也会派发 keydown（isComposing=true），
- * 而此刻 Vue 的 vModelText 还没把组合文本同步进 editDraft（组合期内的 input 事件被它丢掉）。
- * 直接提交就会拿组合前的旧值去存：原值为空 → 走「清空」分支，用户看到的就是「回车保存不上」。
- * 所以：组合期内的 Enter 一律当作「确认候选」放过去，不提交。
- */
-function commitOnEnter(e: KeyboardEvent) {
-  if (isComposing(e)) return;
-  // 双保险：v-model 若因任何原因滞后，以输入框里的真实值为准
-  const el = e.target as HTMLInputElement | null;
-  if (el && typeof el.value === 'string') editDraft.value = el.value;
-  void commitEdit();
-}
-
-/** 失焦提交：同样以输入框真实值为准（点走的那一刻可能刚好撞上组合结束） */
-function commitOnBlur(e: FocusEvent) {
-  const el = e.target as HTMLInputElement | null;
-  if (el && typeof el.value === 'string') editDraft.value = el.value;
-  void commitEdit();
-}
-
-/** 按界面看到的标题找工作：先比展开后的标题，再比档案原文（模板没换上时的回退） */
-function findWorkOptionByTitle(input: string): any | null {
-  const q = input.trim().toLowerCase();
-  if (!q) return null;
-  const list = workOptions.value ?? [];
-  const byDisplay = list.find((w: any) => displayTitleOf(w, locale.value).trim().toLowerCase() === q);
-  if (byDisplay) return byDisplay;
-  return list.find((w: any) => String(w?.title ?? '').trim().toLowerCase() === q) ?? null;
-}
-
-/** 取消「新建作品？」后回到编辑框，保留用户刚敲的文本 */
-function resumeFieldEdit(field: EditField, draft: string) {
-  if (!detail.value || editSaving.value) return;
-  editCancelled = false;
-  editDraft.value = draft;
-  editField.value = field;
-  void nextTick(() => {
-    const el = editInput();
-    el?.focus();
-    el?.select();
-    void refreshFieldSug();
-  });
-}
-
-async function saveEdit(field: EditField, raw: string) {
-  const d = detail.value;
-  const id = selectedId.value;
-  if (!d || !id) return;
-  const v = raw.trim();
-  const patch: Record<string, unknown> = {};
-  let invalid: string | null = null;
-
-  if (field === 'title') {
-    if (!v) return;
-    if (v !== d.title) patch.title = v;
-  } else if (field === 'subtitle') {
-    if (v === (d.subtitle ?? '')) return;
-    patch.subtitle = v || null;
-  } else if (field === 'aliases') {
-    patch.aliases = splitList(v, /[/,，;；]/);
-  } else if (field === 'moods') {
-    // 中文标签 / 别名 → 词表里的 id；认不出的按小写原样存（不吞输入，搜索仍能按字面命中）
-    patch.moods = splitList(v, /[,，;；]/).map(moodIdOf);
-  } else if (field === 'period') {
-    if (!v) patch.period = null;
-    else {
-      const pid = toPeriodId(v);
-      if (!pid) invalid = 'msg.badPeriod';
-      else if (pid !== d.period) patch.period = pid;
-    }
-  } else if (field === 'genre') {
-    // 流派是单值：中文 / 别名 → 词条 name；词表外的写法原样存
-    if (!v) patch.genre = null;
-    else {
-      const name = genreNameOf(v);
-      if (name && name !== (d.genre ?? '')) patch.genre = name;
-    }
-  } else if (field === 'compositionType') {
-    // 体裁：单值，中文 / 别名 → 词条 id；词表外的写法原样存（不吞输入）
-    if (!v) patch.compositionType = null;
-    else {
-      const next = entryIdOf('composition_type', v);
-      if (next !== (d.compositionType ?? '')) patch.compositionType = next;
-    }
-  } else if (field === 'form') {
-    if (!v) patch.form = null;
-    else {
-      const next = entryIdOf('form', v);
-      if (next !== (d.form ?? '')) patch.form = next;
-    }
-  } else if (field === 'formNumber') {
-    if (v !== (d.formNumber ?? '')) patch.formNumber = v || null;
-  } else if (field === 'opusNumber') {
-    if (v !== (d.opusNumber ?? '')) patch.opusNumber = v || null;
-  } else if (field === 'subType') {
-    if (!v) patch.subType = null;
-    else {
-      const next = entryIdOf('composition_type', v);
-      if (next !== (d.subType ?? '')) patch.subType = next;
-    }
-  } else if (field === 'tempoTerm') {
-    if (v !== (d.tempoTerm ?? '')) patch.tempoTerm = v || null;
-  } else if (field === 'album') {
-    // 专辑是自由文本，不进词表
-    if (!v) patch.album = null;
-    else if (v !== (d.album ?? '')) patch.album = v.trim();
-  } else if (field === 'albumNo') {
-    // 专辑内序号：只收正整数。0 / 负数 / 非数字都当作「清空」，
-    // 而不是报错拦下来 —— 用户想擦掉一个填错的序号时不该被卡住。
-    const n = Number(v);
-    const next = v && Number.isFinite(n) && n > 0 ? Math.round(n) : null;
-    if (next !== (d.albumTrackNo ?? null)) patch.albumTrackNo = next;
-  } else if (field === 'work') {
-    // 所属作品：界面输入标题，底层换算成作品 id；匹配不到时问「是 / 否 / 取消」
-    if (!v) invalid = 'detail.workRequired';
-    else {
-      let hit = findWorkOptionByTitle(v);
-      if (!hit) {
-        const choice = await askNewWork(v);
-        if (choice === 'cancel') {
-          // 回到编辑框，保留刚敲的名字方便改
-          resumeFieldEdit('work', v);
-          return;
-        }
-        if (choice !== 'yes') return;
-        try {
-          const created = await api.tracks.create({ title: v });
-          workOptions.value = await api.tracks.works();
-          hit = { id: created.id };
-        } catch (err: any) {
-          message.value = { key: 'msg.saveFailed', vars: { note: String(err?.message ?? err) } };
-          return;
-        }
-      }
-      if (hit.id !== d.parentId) patch.parentId = hit.id;
-    }
-  } else if (field === 'movementNo') {
-    // 乐章序号：正整数；空 / 非正数按「未标注」处理（排序时落到后面，再由添加顺序兜底）
-    const n = Number(v);
-    const next = v && Number.isFinite(n) && n > 0 ? Math.round(n) : null;
-    if (next !== (d.movementNo ?? null)) patch.movementNo = next;
-  } else if (field === 'meter') {
-    // 留空 = 清除标注，回到「未标注」；网格与播放仍按 4/4 兜底
-    if (!v.trim()) {
-      if (d.meter != null) patch.meter = null;
-    } else {
-      // 只收 num/den 两个整数，剩下的（C、cut time）交给网格的拍号标记
-      const m = v.match(/^(\d+)\s*\/\s*(\d+)$/);
-      if (!m) invalid = 'msg.badMeter';
-      else patch.meter = { num: Number(m[1]), den: Number(m[2]) };
-    }
-  } else if (field === 'bpm') {
-    // 留空 = 清除标注，播放按 120 BPM 兜底
-    if (!v.trim()) {
-      if (d.bpm != null) patch.bpm = null;
-    } else {
-      const n = Number(v);
-      if (!Number.isFinite(n) || n <= 0) invalid = 'msg.badBpm';
-      else patch.bpm = n;
-    }
-  } else if (field === 'keys') {
-    patch.keys = splitList(v, /[→>\/,，;；]/);
-  } else if (field === 'instrumentationAbstract') {
-    if (v === (d.instrumentationAbstract ?? '')) return;
-    patch.instrumentationAbstract = v || null;
-  } else if (field.startsWith('credit:')) {
-    const key = field.slice('credit:'.length);
-    const next = { ...(d.credits ?? {}), [key]: v || null };
-    patch.credits = next;
-  }
-
-  if (invalid) {
-    message.value = { key: invalid };
-    return;
-  }
-  if (!Object.keys(patch).length) return;
-
-  editSaving.value = true;
-  try {
-    const next = await api.tracks.update(id, patch);
-    if (!next) {
-      message.value = { key: 'msg.saveFailed', vars: { note: t('msg.unknown') } };
-      return;
-    }
-    // 主进程回的是改完的完整详情：直接替换，避免再 get 一次把音频也重载一遍
-    detail.value = next;
-    message.value = { key: 'msg.saved' };
-    // 列表里的曲名 / 拍号 / 调性 / 时期都是详情里改的，得同步
-    await loadRows();
-  } catch (err: any) {
-    message.value = { key: 'msg.saveFailed', vars: { note: String(err?.message ?? err) } };
-  } finally {
-    editSaving.value = false;
-  }
-}
-
-// 换曲目时收起编辑框：否则上一首的草稿会贴在新曲目上，看着像已经改过去了
+// 换曲目收起编辑框的逻辑在 useDetailEdit 里（它自己 watch trackId）
 watch(selectedId, () => {
-  editField.value = null;
-  editCancelled = false;
-  closeFieldSug();
   /**
    * 换曲目就把录音管理窗口关掉。
    * 它是按 trackId 取数的，换一首之后留着一份「上一首的版本列表」，
@@ -5245,6 +4224,30 @@ try {
 }
 /** 当前生效的那一份（浅色 / 深色各一套） */
 const sideInsetNow = computed<SideInset>(() => (theme.value === 'light' ? sideInset.value.light : sideInset.value.dark));
+
+/**
+ * 左侧栏组件（SideBar.vue）要用的数据与动作统一从这里注入，见 composables/sidebarContext.ts。
+ * 侧栏自己的交互状态在 useSidebar() 里；这里补上跨栏共享的数据（曲目列表筛选用的 meta / viewId 等）。
+ */
+provide(SIDEBAR, {
+  ...sidebar,
+  sideInsetNow,
+  meta,
+  viewId,
+  orphans,
+  factoryDev,
+  chordQualityCount,
+  tempoMarkCount,
+  vocabDim,
+  showChordSymbols,
+  pickView,
+  checkOrphans,
+  openSupport,
+  openFactoryPrefs,
+  openDataDir: () => api.openDataDir(),
+  openTempoMarkings: () => api.movement?.openFile?.(),
+  dimLabel,
+});
 
 /** 改一个数：夹到 0–80、落盘、并让最小宽度重算（留白变了，下限跟着变） */
 function setSideInset(mode: 'light' | 'dark', side: 'l' | 'r', v: unknown) {
@@ -6045,201 +5048,7 @@ onBeforeUnmount(() => {
         内联变量覆盖 CSS 里那份默认值，`--side-rail` / `--side-pill` / `--side-extend`
         都是从 `--side-inset-l` 派生的，改一个数它们自动跟着变。
       -->
-      <aside
-        class="sidebar"
-        data-help-region="sidebar"
-        :style="{ '--side-inset-l': sideInsetNow.l + 'px', '--side-inset-r': sideInsetNow.r + 'px' }"
-      >
-        <!-- 四块都能折叠：标题整行是开关，默认全展开。
-             造型照 Obsidian 的侧栏：**chevron 在文字左边**（收起的角尖朝右、展开朝下），
-             子项有明确缩进 + 左边一条竖线（树线），不用实心三角。 -->
-        <button
-          class="side-h side-toggle"
-          :title="t('sidebar.toggle')"
-          @click="toggleSide('library')"
-          @contextmenu.prevent.stop="openPlMenu($event, null)"
-        >
-          <svg class="side-chev" :class="{ open: !sideCollapsed.library }" viewBox="0 0 12 12" aria-hidden="true">
-          <path d="M4.5 2.5 L8 6 L4.5 9.5" />
-        </svg>
-          <span class="side-title">{{ t('sidebar.library') }}</span>
-        </button>
-        <div v-if="!sideCollapsed.library" class="side-group">
-          <!-- 右键标题 →「搜索播放列表」才出现；输入即过滤标题，Esc / × 收起 -->
-          <div v-if="sideSearchOn.library" class="side-search">
-            <input
-              :ref="(el) => setSideSearchEl('library', el)"
-              v-model="sideQuery.library"
-              class="side-search-input"
-              :placeholder="t('sidebar.searchPlaylistsPh')"
-              @dblclick.stop
-              @keydown.esc.prevent="closeSideSearch('library')"
-            />
-            <button class="side-search-x" :title="t('sidebar.searchClose')" @click="closeSideSearch('library')">×</button>
-          </div>
-          <button
-            v-if="sideHit('library', t('sidebar.allTracks'))"
-            class="side-i"
-            :class="{ on: activeList === ALL_PLAYLIST }"
-            @click="pickPlaylist(ALL_PLAYLIST)"
-            @contextmenu.prevent.stop="openPlMenu($event, null)"
-          >
-            <span class="side-label">{{ t('sidebar.allTracks') }}</span>
-            <em class="num">{{ meta?.trackCount ?? 0 }}</em>
-          </button>
-          <template v-for="pl in filteredPlaylists" :key="pl.id">
-            <!-- 改名就地改：不弹输入框，改完 Enter / 失焦即落盘 -->
-            <span v-if="plRename?.id === pl.id" class="side-i side-rename">
-              <input
-                :ref="setRenameInput"
-                v-model="plRename.text"
-                class="rename-input"
-                @dblclick.stop
-                @keydown.enter.prevent="commitRename()"
-                @keydown.esc.prevent="plRename = null"
-                @blur="commitRename()"
-              />
-            </span>
-            <button
-              v-else
-              class="side-i"
-              :class="{ on: activeList === pl.id }"
-              :title="pl.name"
-              @click="pickPlaylist(pl.id)"
-              @contextmenu.prevent.stop="openPlMenu($event, pl.id)"
-            >
-              <span class="side-name">{{ pl.name }}</span>
-              <em class="num">{{ pl.trackIds.length }}</em>
-            </button>
-          </template>
-          <div v-if="sideSearchOn.library && !playlistVisibleCount" class="side-empty">
-            {{ t('sidebar.searchEmpty') }}
-          </div>
-        </div>
-
-        <button
-          class="side-h side-toggle"
-          :title="t('sidebar.toggle')"
-          @click="toggleSide('views')"
-          @contextmenu.prevent.stop="openPlMenu($event, null, 'views')"
-        >
-          <svg class="side-chev" :class="{ open: !sideCollapsed.views }" viewBox="0 0 12 12" aria-hidden="true">
-          <path d="M4.5 2.5 L8 6 L4.5 9.5" />
-        </svg>
-          <span class="side-title">{{ t('sidebar.views') }}</span>
-        </button>
-        <div v-if="!sideCollapsed.views" class="side-group">
-          <div v-if="sideSearchOn.views" class="side-search">
-            <input
-              :ref="(el) => setSideSearchEl('views', el)"
-              v-model="sideQuery.views"
-              class="side-search-input"
-              :placeholder="t('sidebar.searchViewsPh')"
-              @dblclick.stop
-              @keydown.esc.prevent="closeSideSearch('views')"
-            />
-            <button class="side-search-x" :title="t('sidebar.searchClose')" @click="closeSideSearch('views')">×</button>
-          </div>
-          <button
-            v-for="v in filteredViews"
-            :key="v.id"
-            class="side-i"
-            :class="{ on: viewId === v.id }"
-            @click="pickView(v.id)"
-          >
-            <span class="side-label">{{ v.name }}</span>
-            <em class="num">{{ v.lanes.length }}</em>
-          </button>
-          <div v-if="sideSearchOn.views && !filteredViews.length" class="side-empty">
-            {{ t('sidebar.searchEmpty') }}
-          </div>
-        </div>
-
-        <button
-          class="side-h side-toggle"
-          :title="t('sidebar.toggle')"
-          @click="toggleSide('vocab')"
-          @contextmenu.prevent.stop="openPlMenu($event, null, 'vocab')"
-        >
-          <svg class="side-chev" :class="{ open: !sideCollapsed.vocab }" viewBox="0 0 12 12" aria-hidden="true">
-          <path d="M4.5 2.5 L8 6 L4.5 9.5" />
-        </svg>
-          <span class="side-title">
-            {{ t('sidebar.vocab') }}
-            <span class="faint">{{ t('sidebar.vocabSource') }}</span>
-          </span>
-        </button>
-        <div v-if="!sideCollapsed.vocab" class="side-group">
-          <div v-if="sideSearchOn.vocab" class="side-search">
-            <input
-              :ref="(el) => setSideSearchEl('vocab', el)"
-              v-model="sideQuery.vocab"
-              class="side-search-input"
-              :placeholder="t('sidebar.searchVocabPh')"
-              @dblclick.stop
-              @keydown.esc.prevent="closeSideSearch('vocab')"
-            />
-            <button class="side-search-x" :title="t('sidebar.searchClose')" @click="closeSideSearch('vocab')">×</button>
-          </div>
-          <!-- 点一行就是打开这一维度的词表编辑器：普通用户不用碰 JSON -->
-          <template v-for="v in meta?.vocabs ?? []" :key="v.dim">
-            <button
-              v-if="sideHit('vocab', dimLabel(v.dim))"
-              class="side-row"
-              :title="t('sidebar.vocabEdit')"
-              @click="vocabDim = v.dim"
-            >
-              <span class="side-label">{{ dimLabel(v.dim) }}</span><span class="num faint">{{ v.count }}</span>
-            </button>
-          </template>
-          <!-- 和弦符号补全词表：不是标签维度，所以不跟上面一批混在一起 -->
-          <button
-            v-if="sideHit('vocab', t('sidebar.chordSymbols'))"
-            class="side-row"
-            :title="t('sidebar.chordSymbolsEdit')"
-            @click="showChordSymbols = true"
-          >
-            <span class="side-label">{{ t('sidebar.chordSymbols') }}</span
-            ><span class="num faint">{{ chordQualityCount ?? '—' }}</span>
-          </button>
-          <!-- 速度术语：乐章标题补全的一半（另一半是体裁，走上面的词表编辑器） -->
-          <button
-            v-if="sideHit('vocab', t('sidebar.tempoMarkings'))"
-            class="side-row"
-            :title="t('sidebar.tempoMarkingsEdit')"
-            @click="api.movement?.openFile?.()"
-          >
-            <span class="side-label">{{ t('sidebar.tempoMarkings') }}</span
-            ><span class="num faint">{{ tempoMarkCount ?? '—' }}</span>
-          </button>
-          <div v-if="sideSearchOn.vocab && !vocabVisibleCount" class="side-empty">
-            {{ t('sidebar.searchEmpty') }}
-          </div>
-        </div>
-
-        <button class="side-h side-toggle" :title="t('sidebar.toggle')" @click="toggleSide('maintenance')">
-          <svg class="side-chev" :class="{ open: !sideCollapsed.maintenance }" viewBox="0 0 12 12" aria-hidden="true">
-          <path d="M4.5 2.5 L8 6 L4.5 9.5" />
-        </svg>
-          <span class="side-title">{{ t('menu.maintenance') }}</span>
-        </button>
-        <div v-if="!sideCollapsed.maintenance" class="side-group">
-          <button class="side-i" @click="checkOrphans">
-            <span class="side-label">{{ t('sidebar.orphans') }}</span>
-            <em v-if="orphans.length" class="warn num">{{ orphans.length }}</em>
-          </button>
-          <button class="side-i" @click="api.openDataDir()">
-            <span class="side-label">{{ t('sidebar.openData') }}</span>
-          </button>
-          <!-- 帮助作者也是帮助：完全自愿，不影响任何功能 -->
-          <button class="side-i" @click="openSupport()">
-            <span class="side-label">{{ t('sidebar.support') }}</span>
-          </button>
-          <button v-if="factoryDev" class="side-i" @click="openFactoryPrefs()">
-            <span class="side-label">{{ t('sidebar.factoryDefaults') }}</span>
-          </button>
-        </div>
-      </aside>
+      <SideBar />
 
       <!-- 主区 -->
       <main class="main">
@@ -6407,839 +5216,62 @@ onBeforeUnmount(() => {
       <div v-if="detail" class="detail-frame" data-help-region="detail" data-drop-zone="detail">
       <aside class="detail" @contextmenu.prevent="onDetailContextMenu">
         <div class="d-head">
-          <h2>
-            <input
-              v-if="editField === 'title'"
-              ref="editInputEl"
-              v-model="editDraft"
-              class="edit-input title"
-              :placeholder="t('detail.editTitle')"
-              :disabled="editSaving"
-              @dblclick.stop
-              @keydown.stop
-              @keydown="onFieldKey"
-              @input="onFieldInput"
-              @click="onFieldCaret"
-              @blur="commitOnBlur"
-            />
-            <span
-              v-else
-              class="editable title-text"
-              :title="t('detail.dblclick')"
-              @dblclick.stop="startEdit('title')"
-              >{{ detailTitleText }}</span
-            >
-            <ul v-if="editField === 'title' && fieldSugOpen" class="field-sug title-sug">
-              <li
-                v-for="(s, i) in fieldSug"
-                :key="s.id"
-                :class="{ on: i === fieldSugActive }"
-                @mousemove="fieldSugActive = i"
-                @mousedown.prevent="applyFieldSug(s)"
-              >
-                <span class="sug-name">{{ s.name }}</span>
-                <em class="sug-template">{{ s.template ?? s.desc }}</em>
-              </li>
-            </ul>
-            <button
-              class="play-btn"
-              :title="detail.hasAudio ? t('detail.play.audio') : neteaseUrl ? t('detail.play.cloud') : t('detail.play.none')"
-              :disabled="!detail.hasAudio && !neteaseUrl"
-              @click="playRow(detail)"
-            >
-              ▶
-            </button>
-          </h2>
-          <div v-if="showSection('progress')" class="d-progress">
-            <span class="k">{{ t('detail.progress') }}</span>
-            <ProgressMark :value="detail.progress ?? null" @save="saveProgress(detail.id, $event)" />
-          </div>
-          <p v-if="showSection('subtitle')" class="subtitle" :class="{ empty: !detail.subtitle }">
-            <input
-              v-if="editField === 'subtitle'"
-              ref="editInputEl"
-              v-model="editDraft"
-              class="edit-input"
-              :placeholder="t('detail.editSubtitle')"
-              :disabled="editSaving"
-              @dblclick.stop
-              @keydown.stop
-              @keydown.enter.prevent="commitOnEnter"
-              @keydown.esc.prevent="cancelEdit"
-              @blur="commitOnBlur"
-            />
-            <span
-              v-else
-              class="editable"
-              :title="t('detail.editSubtitle')"
-              @dblclick.stop="startEdit('subtitle')"
-              >{{ detail.subtitle || t('detail.subtitle') }}</span
-            >
-          </p>
-          <!-- 时期 / 流派 / 专辑：和专辑序号一样是「键：值」。空的写「未标注」，不要把键名再当值 -->
-          <p class="d-kv" :class="{ empty: !periodText }">
-            <span class="k">{{ t('dim.period') }}</span>
-            <span class="d-kv-v">
-              <input
-                v-if="editField === 'period'"
-                ref="editInputEl"
-                v-model="editDraft"
-                class="edit-input"
-                :placeholder="t('detail.editPeriod')"
-                :disabled="editSaving"
-                @dblclick.stop
-                @keydown.stop
-                @keydown.enter.prevent="commitOnEnter"
-                @keydown.esc.prevent="cancelEdit"
-                @blur="commitOnBlur"
-              />
-              <span
-                v-else
-                class="editable"
-                :title="t('detail.editPeriod')"
-                @dblclick.stop="startEdit('period')"
-                >{{ periodText || t('detail.none') }}</span
-              >
-            </span>
-          </p>
-          <!-- 流派：与时期并列，但它是「写法与来源」，与历史分期不是一回事 -->
-          <div class="d-kv d-genre" :class="{ empty: !genreText }">
-            <span class="k">{{ t('dim.genre') }}</span>
-            <div class="d-kv-v">
-              <input
-                v-if="editField === 'genre'"
-                ref="editInputEl"
-                v-model="editDraft"
-                class="edit-input"
-                :placeholder="t('detail.editGenre')"
-                :disabled="editSaving"
-                @dblclick.stop
-                @keydown.stop
-                @keydown="onFieldKey"
-                @input="onFieldInput"
-                @blur="commitOnBlur"
-              />
-              <span
-                v-else
-                class="editable"
-                :title="t('detail.editGenre')"
-                @dblclick.stop="startEdit('genre')"
-                >{{ genreText || t('detail.none') }}</span
-              >
-              <ul v-if="editField === 'genre' && fieldSugOpen" class="field-sug">
-                <li
-                  v-for="(s, i) in fieldSug"
-                  :key="s.id"
-                  :class="{ on: i === fieldSugActive }"
-                  @mousemove="fieldSugActive = i"
-                  @mousedown.prevent="applyFieldSug(s)"
-                >
-                  <span>{{ locale === 'en' ? s.name : s.display || s.name }}</span>
-                  <em>{{ t('sug.how.' + s.how) }}</em>
-                </li>
-              </ul>
-            </div>
-          </div>
-          <!-- 专辑：自由文本，不进词表 -->
-          <p class="d-kv" :class="{ empty: !detail.album }">
-            <span class="k">{{ t('detail.album') }}</span>
-            <span class="d-kv-v">
-              <input
-                v-if="editField === 'album'"
-                ref="editInputEl"
-                v-model="editDraft"
-                class="edit-input"
-                :placeholder="t('detail.editAlbum')"
-                :disabled="editSaving"
-                @dblclick.stop
-                @keydown.stop
-                @keydown.enter.prevent="commitOnEnter"
-                @keydown.esc.prevent="cancelEdit"
-                @blur="commitOnBlur"
-              />
-              <span
-                v-else
-                class="editable"
-                :title="t('detail.editAlbum')"
-                @dblclick.stop="startEdit('album')"
-                >{{ detail.album || t('detail.none') }}</span
-              >
-            </span>
-          </p>
-          <!-- 专辑序号：这张专辑里第几首。专辑是自由文本，序号是它内部的顺序 -->
-          <p class="d-kv d-album-no" :class="{ empty: detail.albumTrackNo == null }">
-            <span class="k">{{ t('detail.albumNo') }}</span>
-            <span class="d-kv-v">
-              <input
-                v-if="editField === 'albumNo'"
-                ref="editInputEl"
-                v-model="editDraft"
-                class="edit-input num"
-                type="number"
-                min="1"
-                step="1"
-                :placeholder="t('detail.editAlbumNo')"
-                :disabled="editSaving"
-                @dblclick.stop
-                @keydown.stop
-                @keydown.enter.prevent="commitOnEnter"
-                @keydown.esc.prevent="cancelEdit"
-                @blur="commitOnBlur"
-              />
-              <span
-                v-else
-                class="editable"
-                :title="t('detail.editAlbumNo')"
-                @dblclick.stop="startEdit('albumNo')"
-                >{{ detail.albumTrackNo == null ? t('detail.none') : t('detail.albumNoValue', { n: detail.albumTrackNo }) }}</span
-              >
-            </span>
-          </p>
-          <!-- 所属作品 / 乐章序号：只给乐章看。所属作品给人看标题、底层存 parentId；
-               乐章序号按正整数排序，标题里的手写序数和它对不上时标橙色。 -->
-          <template v-if="detail.parentId">
-            <p class="d-kv d-work" :class="{ empty: !workText }">
-              <span class="k">{{ t('detail.work') }}</span>
-              <span class="d-kv-v">
-                <input
-                  v-if="editField === 'work'"
-                  ref="editInputEl"
-                  v-model="editDraft"
-                  class="edit-input"
-                  :placeholder="t('detail.editWork')"
-                  :disabled="editSaving"
-                  @dblclick.stop
-                  @keydown.stop
-                  @keydown="onFieldKey"
-                  @input="onFieldInput"
-                  @click="onFieldCaret"
-                  @blur="commitOnBlur"
-                />
-                <span
-                  v-else
-                  class="editable"
-                  :title="t('detail.editWork')"
-                  @dblclick.stop="startEdit('work')"
-                  >{{ workText || t('detail.none') }}</span
-                >
-                <ul v-if="editField === 'work' && fieldSugOpen" class="field-sug work-sug">
-                  <li
-                    v-for="(s, i) in fieldSug"
-                    :key="s.id"
-                    :class="{ on: i === fieldSugActive }"
-                    @mousemove="fieldSugActive = i"
-                    @mousedown.prevent="applyFieldSug(s)"
-                  >
-                    <span class="sug-name">{{ s.name }}</span>
-                  </li>
-                </ul>
-              </span>
-            </p>
-            <p class="d-kv d-movement-no" :class="{ empty: detail.movementNo == null }">
-              <span class="k">{{ t('detail.movementNo') }}</span>
-              <span class="d-kv-v">
-                <input
-                  v-if="editField === 'movementNo'"
-                  ref="editInputEl"
-                  v-model="editDraft"
-                  class="edit-input num"
-                  type="number"
-                  min="1"
-                  step="1"
-                  :placeholder="t('detail.editMovementNo')"
-                  :disabled="editSaving"
-                  @dblclick.stop
-                  @keydown.stop
-                  @keydown.enter.prevent="commitOnEnter"
-                  @keydown.esc.prevent="cancelEdit"
-                  @blur="commitOnBlur"
-                />
-                <span
-                  v-else
-                  class="editable"
-                  :class="{ warn: movementNoWarn }"
-                  :title="movementNoWarn ? t('detail.movementNoMismatch') : t('detail.editMovementNo')"
-                  @dblclick.stop="startEdit('movementNo')"
-                  >{{ detail.movementNo == null ? t('detail.none') : t('detail.movementNoValue', { n: detail.movementNo }) }}</span
-                >
-              </span>
-            </p>
-          </template>
-          <!-- 歌词挪到「音源与录音版本」区块的图片绑定下方 ——
-               连接、绑定这一类「把外部文件接进来」的动作集中在一处，
-               不用在面板上下两头来回找。 -->
-          <!-- 别名只加一个冒号，词与词之间维持原来的「/」分隔。键的颜色和专辑序号同一档 -->
-          <p v-if="showSection('aliases')" class="d-kv alias-line" :class="{ empty: !detail.aliases?.length }">
-            <span class="k">{{ t('detail.alias') }}</span>
-            <span class="d-kv-v">
-              <input
-                v-if="editField === 'aliases'"
-                ref="editInputEl"
-                v-model="editDraft"
-                class="edit-input"
-                :placeholder="t('detail.editAliases')"
-                :disabled="editSaving"
-                @dblclick.stop
-                @keydown.stop
-                @keydown.enter.prevent="commitOnEnter"
-                @keydown.esc.prevent="cancelEdit"
-                @blur="commitOnBlur"
-              />
-              <span
-                v-else
-                class="editable"
-                :title="t('detail.editAliases')"
-                @dblclick.stop="startEdit('aliases')"
-                >{{ detail.aliases?.length ? detail.aliases.join(' / ') : t('detail.none') }}</span
-              >
-            </span>
-          </p>
-          <div
-            v-if="showSection('moods')"
-            class="moods"
-            :class="{ empty: !detail.moods?.length }"
-            :title="t('detail.editMoods')"
-            @dblclick.stop="startEdit('moods')"
-          >
-            <input
-              v-if="editField === 'moods'"
-              ref="editInputEl"
-              v-model="editDraft"
-              class="edit-input"
-              :placeholder="t('detail.editMoods')"
-              :disabled="editSaving"
-              @dblclick.stop
-              @keydown.stop
-              @keydown="onFieldKey"
-              @input="onFieldInput"
-              @blur="commitOnBlur"
-            />
-            <ul v-if="editField === 'moods' && fieldSugOpen" class="field-sug">
-              <li
-                v-for="(s, i) in fieldSug"
-                :key="s.id"
-                :class="{ on: i === fieldSugActive }"
-                @mousemove="fieldSugActive = i"
-                @mousedown.prevent="applyFieldSug(s)"
-              >
-                <span>{{ locale === 'en' ? s.name : s.display || s.name }}</span>
-                <em>{{ t('sug.how.' + s.how) }}</em>
-              </li>
-            </ul>
-            <template v-if="editField !== 'moods'">
-              <span v-for="m in detail.moods" :key="m" class="mood">{{ moodLabel(m, locale) }}</span>
-              <span v-if="!detail.moods?.length" class="editable">{{ t('dim.mood') }}</span>
-            </template>
-          </div>
+          <DetailTitle :detail="detail" :title-text="detailTitleText" :netease-url="neteaseUrl" @play="playRow" />
+          <DetailHeadMeta
+            :detail="detail"
+            :period-text="periodText"
+            :genre-text="genreText"
+            :work-text="workText"
+            :movement-no-warn="movementNoWarn"
+            @save-progress="saveProgress"
+          />
         </div>
 
-        <!-- 拍号 / 速度 + 调性：值一律左对齐，冒号紧贴标签 -->
-        <div class="d-sec" v-if="showSection('meter') || showSection('key')">
-          <div v-if="showField('meter', 'meter') || showField('meter', 'bpm')" class="d-row">
-            <span class="k">{{
-              showField('meter', 'meter') && showField('meter', 'bpm')
-                ? t('detail.meterBpm')
-                : showField('meter', 'meter')
-                  ? t('detail.meterOnly')
-                  : t('detail.bpmOnly')
-            }}</span>
-            <b class="num v">
-              <template v-if="showField('meter', 'meter')">
-                <input
-                  v-if="editField === 'meter'"
-                  ref="editInputEl"
-                  v-model="editDraft"
-                  class="edit-input meter"
-                  :placeholder="t('detail.editMeter')"
-                  :disabled="editSaving"
-                  @dblclick.stop
-                  @keydown.stop
-                  @keydown.enter.prevent="commitOnEnter"
-                  @keydown.esc.prevent="cancelEdit"
-                  @blur="commitOnBlur"
-                />
-                <span
-                  v-else
-                  class="editable meter-val"
-                  :class="{ untagged: !detail.meter }"
-                  :title="detail.meter ? t('detail.editMeter') : t('detail.untaggedMeterHint')"
-                  @dblclick.stop="startEdit('meter')"
-                  >{{ detail.meter ?? t('detail.untagged') }}</span
-                >
-              </template>
-              <span v-if="showField('meter', 'meter') && showField('meter', 'bpm')" class="dot"> · </span>
-              <template v-if="showField('meter', 'bpm')">
-                <input
-                  v-if="editField === 'bpm'"
-                  ref="editInputEl"
-                  v-model="editDraft"
-                  class="edit-input bpm"
-                  :placeholder="t('detail.editBpm')"
-                  :disabled="editSaving"
-                  @dblclick.stop
-                  @keydown.stop
-                  @keydown.enter.prevent="commitOnEnter"
-                  @keydown.esc.prevent="cancelEdit"
-                  @blur="commitOnBlur"
-                />
-                <span
-                  v-else
-                  class="editable bpm-val"
-                  :class="{ untagged: detail.bpm == null }"
-                  :title="detail.bpm != null ? t('detail.editBpm') : t('detail.untaggedBpmHint')"
-                  @dblclick.stop="startEdit('bpm')"
-                  >{{ detail.bpm ?? t('detail.untagged') }}</span
-                >
-                <span class="dot"> BPM</span>
-              </template>
-              <!-- 拍号类型是算出来的（单/复/混合）。两套体系结论相反时挂 ⓘ：
-                   悬停立刻出说明，不走 title 的浏览器延迟 -->
-              <template v-if="showField('meter', 'meter') && meterKind">
-                <span class="dot"> · </span>
-                <span class="mt-type" :class="{ amb: meterKind.ambiguous }">
-                  <span class="mt-kind">{{ t(meterKind.kindKey) }}</span>
-                  <!-- 圆圈 i 紧跟在文字右边（不是右上角的上标）。
-                       悬停 / 聚焦 → 立刻出说明；鼠标移开 → 等 1s 再收（能挪进气泡里）；
-                       点一下 → 钉住，再点 / 点别处 / Esc → 收起。
-                       图形用 SVG 画而不是「border-radius 的 1px 圆环」：
-                       11px 的 CSS 圆环在 125% 缩放下落在半像素上，边上一圈全是锯齿。 -->
-                  <span
-                    v-if="meterKind.ambiguous"
-                    class="mt-i"
-                    :class="{ pinned: tipPinned }"
-                    role="button"
-                    tabindex="0"
-                    @mouseenter="openMeterTip"
-                    @mouseleave="scheduleTipClose"
-                    @focus="openMeterTip"
-                    @blur="scheduleTipClose"
-                    @click.stop="toggleMeterPin"
-                  >
-                    <svg viewBox="0 0 13 13" width="13" height="13" aria-hidden="true">
-                      <circle cx="6.5" cy="6.5" r="5.4" fill="none" stroke="currentColor" stroke-width="1.45" />
-                      <rect x="5.85" y="3.1" width="1.3" height="1.4" rx="0.5" fill="currentColor" />
-                      <rect x="5.9" y="6.05" width="1.2" height="3.5" rx="0.6" fill="currentColor" />
-                    </svg>
-                  </span>
-                </span>
-              </template>
-            </b>
-          </div>
-          <div v-if="showSection('key')" class="d-row">
-            <span class="k">{{ t('detail.key') }}</span>
-            <!-- 每个调名是一个整体：宁可整组换行，也不把 f natural minor 拆成 f / natural minor -->
-            <b
-              class="keys v"
-              :class="{ empty: !detail.keys.length }"
-              :title="t('detail.editKeys')"
-              @dblclick.stop="startEdit('keys')"
-            >
-              <input
-                v-if="editField === 'keys'"
-                ref="editInputEl"
-                v-model="editDraft"
-                class="edit-input"
-                :placeholder="t('detail.editKeys')"
-                :disabled="editSaving"
-                @dblclick.stop
-                @keydown.stop
-                @keydown.enter.prevent="commitOnEnter"
-                @keydown.esc.prevent="cancelEdit"
-                @blur="commitOnBlur"
-              />
-              <template v-else-if="detail.keys.length">
-                <span v-for="(k, i) in detail.keys" :key="k + i" class="key-item">
-                  <span v-if="i" class="arrow">→</span>{{ k }}
-                </span>
-              </template>
-              <span v-else class="editable">{{ t('detail.none') }}</span>
-            </b>
-          </div>
-        </div>
+        <!-- 拍号 / 速度 + 调性：气泡本体仍 Teleport 在 App 里，见下方 .mt-pop -->
+        <DetailMeterKey
+          :detail="detail"
+          :meter-kind="meterKind"
+          :tip-pinned="tipPinned"
+          @tip-open="openMeterTip"
+          @tip-close="scheduleTipClose"
+          @tip-pin="toggleMeterPin"
+        />
 
-        <div class="d-sec" v-if="showSection('credits')">
-          <div class="d-h">{{ t('detail.credits') }}</div>
-          <div v-for="c in visibleCreditRows" :key="c.key" class="d-row">
-            <span class="k">{{ c.label }}</span>
-            <input
-              v-if="editField === `credit:${c.key}`"
-              ref="editInputEl"
-              v-model="editDraft"
-              class="edit-input"
-              :placeholder="t('detail.editCredit')"
-              :disabled="editSaving"
-              @dblclick.stop
-              @keydown.stop
-              @keydown.enter.prevent="commitOnEnter"
-              @keydown.esc.prevent="cancelEdit"
-              @blur="commitOnBlur"
-            />
-            <b
-              v-else
-              class="credit v editable"
-              :title="t('detail.editCredit')"
-              @dblclick.stop="startEdit(`credit:${c.key}`)"
-              >{{ c.value }}</b
-            >
-          </div>
-          <!-- 一条都没有时留一个默认项：否则新登记的曲目没有地方加制作名单 -->
-          <div v-if="!creditRows.length" class="d-row">
-            <span class="k">{{ t('credit.composer') }}</span>
-            <input
-              v-if="editField === 'credit:composer'"
-              ref="editInputEl"
-              v-model="editDraft"
-              class="edit-input"
-              :placeholder="t('detail.editCredit')"
-              :disabled="editSaving"
-              @dblclick.stop
-              @keydown.stop
-              @keydown.enter.prevent="commitOnEnter"
-              @keydown.esc.prevent="cancelEdit"
-              @blur="commitOnBlur"
-            />
-            <b
-              v-else
-              class="credit v editable empty"
-              :title="t('detail.editCredit')"
-              @dblclick.stop="startEdit('credit:composer')"
-              >{{ t('detail.none') }}</b
-            >
-          </div>
-        </div>
+        <DetailCredits :credit-rows="creditRows" />
 
         <!-- 作曲技法在乐器之前：先说怎么写，再说谁在演奏 -->
         <div class="d-sec" v-if="showSection('composition')">
           <div class="d-h">{{ t('dim.composition') }}</div>
-          <div v-if="tagsByDim.composition?.length" class="tag-list">
-            <span v-for="tag in tagsByDim.composition" :key="tag.id" class="tag">
-              <b>{{ tag.display }}</b>
-              <button class="x" :title="t('detail.removeTag')" @click="removeTag(tag.id)">×</button>
-            </span>
-          </div>
-          <p v-else class="faint tiny">{{ t('detail.none') }}</p>
-          <div class="picker-row">
-            <TagPicker
-              v-if="selectedId"
-              :track-id="selectedId"
-              dim="composition"
-              :label="t('detail.addComposition')"
-              @changed="refreshDetail"
-            />
-          </div>
+          <DetailTagList
+            :tags="tagsByDim.composition ?? []"
+            :track-id="selectedId"
+            dim="composition"
+            :label="t('detail.addComposition')"
+            @remove="removeTag"
+            @changed="refreshDetail"
+          />
         </div>
 
         <!-- 乐器组合：摘要（这一首到底用了什么编制）+ 乐器 + 演奏技法 -->
-        <div class="d-sec" v-if="showSection('instrumentation')">
-          <div class="d-h plain">{{ t('detail.instrumentation') }}</div>
-          <div v-if="showField('instrumentation', 'instrumentationAbstract')" class="d-row">
-            <span class="k">{{ t('detail.instrumentationAbstract') }}</span>
-            <input
-              v-if="editField === 'instrumentationAbstract'"
-              ref="editInputEl"
-              v-model="editDraft"
-              class="edit-input"
-              :placeholder="t('detail.editAbstract')"
-              :disabled="editSaving"
-              @dblclick.stop
-              @keydown.stop
-              @keydown.enter.prevent="commitOnEnter"
-              @keydown.esc.prevent="cancelEdit"
-              @blur="commitOnBlur"
-            />
-            <b
-              v-else
-              class="v editable"
-              :class="{ empty: !detail.instrumentationAbstract }"
-              :title="t('detail.editAbstract')"
-              @dblclick.stop="startEdit('instrumentationAbstract')"
-              >{{ detail.instrumentationAbstract || t('detail.none') }}</b
-            >
-          </div>
+        <DetailInstrumentation
+          :detail="detail"
+          :tags-by-dim="tagsByDim"
+          :track-id="selectedId"
+          @remove-tag="removeTag"
+          @changed="refreshDetail"
+        />
 
-          <div v-if="showField('instrumentation', 'instruments')" class="d-sub">
-            <div class="d-sub-h">{{ t('detail.instruments') }}</div>
-            <div v-if="tagsByDim.instrument?.length" class="tag-list">
-              <span v-for="tag in tagsByDim.instrument" :key="tag.id" class="tag">
-                <b>{{ tag.display }}</b>
-                <button class="x" :title="t('detail.removeTag')" @click="removeTag(tag.id)">×</button>
-              </span>
-            </div>
-            <p v-else class="faint tiny">{{ t('detail.none') }}</p>
-            <div class="picker-row">
-              <TagPicker
-                v-if="selectedId"
-                :track-id="selectedId"
-                dim="instrument"
-                :label="t('detail.addInstrument')"
-                @changed="refreshDetail"
-              />
-            </div>
-          </div>
+        <DetailStructure
+          :detail="detail"
+          :composition-type-text="compositionTypeText"
+          :form-text="formText"
+          :form-number-text="formNumberText"
+          :opus-number-text="opusNumberText"
+          :sub-type-text="subTypeText"
+          :tempo-term-text="tempoTermText"
+        />
 
-          <div v-if="showField('instrumentation', 'instrumentTech')" class="d-sub">
-            <div class="d-sub-h">{{ t('detail.instrumentTech') }}</div>
-            <div v-if="tagsByDim.instrument_technique?.length" class="tag-list">
-              <span v-for="tag in tagsByDim.instrument_technique" :key="tag.id" class="tag">
-                <b>{{ tag.display }}</b>
-                <button class="x" :title="t('detail.removeTag')" @click="removeTag(tag.id)">×</button>
-              </span>
-            </div>
-            <p v-else class="faint tiny">{{ t('detail.none') }}</p>
-            <div class="picker-row">
-              <TagPicker
-                v-if="selectedId"
-                :track-id="selectedId"
-                dim="instrument_technique"
-                :label="t('detail.addInstrumentTech')"
-                @changed="refreshDetail"
-              />
-            </div>
-          </div>
-        </div>
-
-        <!-- 体裁与结构：放在「谁在演奏」之后、「时间轴 · 段落」之前 ——
-             先说这是一部什么作品、按什么骨架长成，再往下才是逐段的时间轴。
-             只留**整曲一条**抽象结论（奏鸣曲式 / 复三部曲式），不做逐段曲式标注：
-             分段已经有时间轴那一块了，两处都标就会变成两份需要同步的真相。 -->
-        <div class="d-sec" v-if="showSection('structure')">
-          <div class="d-h plain">{{ t('detail.structure') }}</div>
-
-          <div v-if="showField('structure', 'compositionType')" class="d-pick" data-field="compositionType">
-            <div class="d-row">
-              <span class="k">{{ t('detail.compositionType') }}</span>
-              <input
-                v-if="editField === 'compositionType'"
-                ref="editInputEl"
-                v-model="editDraft"
-                class="edit-input"
-                :placeholder="t('detail.editCompositionType')"
-                :disabled="editSaving"
-                @dblclick.stop
-                @keydown.stop
-                @keydown="onFieldKey"
-                @input="onFieldInput"
-                @blur="commitOnBlur"
-              />
-              <b
-                v-else
-                class="v editable"
-                :class="{ empty: !compositionTypeText }"
-                :title="t('detail.editCompositionType')"
-                @dblclick.stop="startEdit('compositionType')"
-                >{{ compositionTypeText || t('detail.none') }}</b
-              >
-            </div>
-            <ul v-if="editField === 'compositionType' && fieldSugOpen" class="field-sug">
-              <li
-                v-for="(s, i) in fieldSug"
-                :key="s.id"
-                :class="{ on: i === fieldSugActive }"
-                @mousemove="fieldSugActive = i"
-                @mousedown.prevent="applyFieldSug(s)"
-              >
-                <span>{{ locale === 'en' ? s.name : s.display || s.name }}</span>
-                <em>{{ t('sug.how.' + s.how) }}</em>
-              </li>
-            </ul>
-          </div>
-
-          <div v-if="showField('structure', 'form')" class="d-pick" data-field="form">
-            <div class="d-row">
-              <span class="k">{{ t('detail.form') }}</span>
-              <input
-                v-if="editField === 'form'"
-                ref="editInputEl"
-                v-model="editDraft"
-                class="edit-input"
-                :placeholder="t('detail.editForm')"
-                :disabled="editSaving"
-                @dblclick.stop
-                @keydown.stop
-                @keydown="onFieldKey"
-                @input="onFieldInput"
-                @blur="commitOnBlur"
-              />
-              <b
-                v-else
-                class="v editable"
-                :class="{ empty: !formText }"
-                :title="t('detail.editForm')"
-                @dblclick.stop="startEdit('form')"
-                >{{ formText || t('detail.none') }}</b
-              >
-            </div>
-            <ul v-if="editField === 'form' && fieldSugOpen" class="field-sug">
-              <li
-                v-for="(s, i) in fieldSug"
-                :key="s.id"
-                :class="{ on: i === fieldSugActive }"
-                @mousemove="fieldSugActive = i"
-                @mousedown.prevent="applyFieldSug(s)"
-              >
-                <span>{{ locale === 'en' ? s.name : s.display || s.name }}</span>
-                <em>{{ t('sug.how.' + s.how) }}</em>
-              </li>
-            </ul>
-          </div>
-
-          <!-- 作品编号 / 作品号：古典标题模板里的 No.1 与 Op.2, No.1。
-               流行作品没有作品号时填 N/A，中文界面读作「不适用」。
-               这两项只对母作品 / 独立作品有意义，乐章子项不重复显示。 -->
-          <template v-if="!detail.parentId">
-            <div v-if="showField('structure', 'formNumber')" class="d-pick" data-field="formNumber">
-              <div class="d-row">
-                <span class="k">{{ t('detail.formNumber') }}</span>
-                <input
-                  v-if="editField === 'formNumber'"
-                  ref="editInputEl"
-                  v-model="editDraft"
-                  class="edit-input"
-                  :placeholder="t('detail.editFormNumber')"
-                  :disabled="editSaving"
-                  @dblclick.stop
-                  @keydown.stop
-                  @keydown.enter.prevent="commitOnEnter"
-                  @keydown.esc.prevent="cancelEdit"
-                  @blur="commitOnBlur"
-                />
-                <b
-                  v-else
-                  class="v editable"
-                  :class="{ empty: !formNumberText }"
-                  :title="t('detail.editFormNumber')"
-                  @dblclick.stop="startEdit('formNumber')"
-                  >{{ formNumberText || t('detail.none') }}</b
-                >
-              </div>
-            </div>
-
-            <div v-if="showField('structure', 'opusNumber')" class="d-pick" data-field="opusNumber">
-              <div class="d-row">
-                <span class="k">{{ t('detail.opusNumber') }}</span>
-                <input
-                  v-if="editField === 'opusNumber'"
-                  ref="editInputEl"
-                  v-model="editDraft"
-                  class="edit-input"
-                  :placeholder="t('detail.editOpusNumber')"
-                  :disabled="editSaving"
-                  @dblclick.stop
-                  @keydown.stop
-                  @keydown.enter.prevent="commitOnEnter"
-                  @keydown.esc.prevent="cancelEdit"
-                  @blur="commitOnBlur"
-                />
-                <b
-                  v-else
-                  class="v editable"
-                  :class="{ empty: !opusNumberText }"
-                  :title="t('detail.editOpusNumber')"
-                  @dblclick.stop="startEdit('opusNumber')"
-                  >{{ opusNumberText || t('detail.none') }}</b
-                >
-              </div>
-            </div>
-          </template>
-
-          <!-- 乐章的两项：子体裁从体裁树补全，速度术语是自由文本。
-               标题模板 `%Sub-Type}` / `%Tempo Term}` 就取这里，缺哪项就整段省略。 -->
-          <template v-if="detail.parentId">
-            <div v-if="showField('structure', 'subType')" class="d-pick" data-field="subType">
-              <div class="d-row">
-                <span class="k">{{ t('detail.subType') }}</span>
-                <input
-                  v-if="editField === 'subType'"
-                  ref="editInputEl"
-                  v-model="editDraft"
-                  class="edit-input"
-                  :placeholder="t('detail.editSubType')"
-                  :disabled="editSaving"
-                  @dblclick.stop
-                  @keydown.stop
-                  @keydown="onFieldKey"
-                  @input="onFieldInput"
-                  @blur="commitOnBlur"
-                />
-                <b
-                  v-else
-                  class="v editable"
-                  :class="{ empty: !subTypeText }"
-                  :title="t('detail.editSubType')"
-                  @dblclick.stop="startEdit('subType')"
-                  >{{ subTypeText || t('detail.none') }}</b
-                >
-              </div>
-              <ul v-if="editField === 'subType' && fieldSugOpen" class="field-sug">
-                <li
-                  v-for="(s, i) in fieldSug"
-                  :key="s.id"
-                  :class="{ on: i === fieldSugActive }"
-                  @mousemove="fieldSugActive = i"
-                  @mousedown.prevent="applyFieldSug(s)"
-                >
-                  <span>{{ locale === 'en' ? s.name : s.display || s.name }}</span>
-                  <em>{{ t('sug.how.' + s.how) }}</em>
-                </li>
-              </ul>
-            </div>
-
-            <div v-if="showField('structure', 'tempoTerm')" class="d-pick" data-field="tempoTerm">
-              <div class="d-row">
-                <span class="k">{{ t('detail.tempoTerm') }}</span>
-                <input
-                  v-if="editField === 'tempoTerm'"
-                  ref="editInputEl"
-                  v-model="editDraft"
-                  class="edit-input"
-                  :placeholder="t('detail.editTempoTerm')"
-                  :disabled="editSaving"
-                  @dblclick.stop
-                  @keydown.stop
-                  @keydown.enter.prevent="commitOnEnter"
-                  @keydown.esc.prevent="cancelEdit"
-                  @blur="commitOnBlur"
-                />
-                <b
-                  v-else
-                  class="v editable"
-                  :class="{ empty: !tempoTermText }"
-                  :title="t('detail.editTempoTerm')"
-                  @dblclick.stop="startEdit('tempoTerm')"
-                  >{{ tempoTermText || t('detail.none') }}</b
-                >
-              </div>
-            </div>
-          </template>
-        </div>
-
-        <div class="d-sec" v-if="showSection('timeline') && sectionRows.length">
-          <div class="d-h">{{ t('detail.timeline') }}</div>
-          <table class="sections">
-            <thead>
-              <tr><th class="num">#</th><th>{{ t('detail.colSection') }}</th><th class="num w-time">{{ t('detail.colTime') }}</th><th>{{ t('detail.key') }}</th></tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="(s, i) in sectionRows"
-                :key="s.id"
-                class="sec-row"
-                :title="t('detail.seekHint')"
-                @dblclick="seekToSection(s)"
-              >
-                <td class="num faint">{{ i + 1 }}</td>
-                <td>{{ s.label }}</td>
-                <!-- 时间：小节.拍.十六分.tick。不补 0，靠每段固定宽度的格子右对齐，
-                     这样点号永远落在同一列（Cubase 的观感）；毫秒留在悬停提示里。
-                     播放条主时间用同一个 BarBeatText，两处不许各写一套。 -->
-                <td class="num dim" :title="formatMs(s.time)">
-                  <BarBeatText :pos="s.pos" />
-                </td>
-                <td :class="{ dim: s.key && s.key.confidence !== 'confirmed' }">{{ keyText(s.key) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <DetailTimeline :rows="sectionRows" :key-text="keyText" :format-ms="formatMs" @seek="seekToSection" />
 
         <!-- 音源与录音版本：合成一块。以前「本地音频已绑定」和「录音版本列表」
              说的是同一件事，分两处显示反而要人自己对。 -->
@@ -8989,274 +7021,6 @@ body.resizing .vsplit::after { opacity: 0.9; }
 .edge-tab.left.collapsed .edge-tab-knob { left: 8px; }
 .edge-tab.right.collapsed .edge-tab-knob { right: 8px; }
 
-/* 侧边栏外观配置 - 涉及 松紧、缩进、圆角*/
-
-.sidebar,
-.s-nav {
-  /*
-   *   --side-inset-l 内容距侧栏左缘（chevron 的起点也在这里）。嫌挤就加大。
-   *   --side-inset-r 内容距侧栏右缘。和左边是两个数，故意不联动 ——
-   *                  右边只要够放下 `em.num` 那个计数、和行内 padding 对齐就行，12px 正好。
-   *   --side-rail    树线（配重线）的横坐标。默认 = 左留白 + 6：chevron 宽 10px，
-   *                  旋转 90° 后角尖在 inset+5 附近，线落在角尖稍右、仍在这个符号之内。
-   *   --side-gap     树线到子项文字的距离。
-   *   --side-pill    选中条的左缘（= inset - 8）。必须 < rail，否则条子会卡在线上切一刀。
- *   --side-sel     选中条底色（半透明 accent，和界面别处的选中区分开）；
- *   --side-hover   悬停条底色（和别处的 hover 同浓度）。这两个随便调 ——
- *                  树线由 `.side-group::before` 画在它们**上面**，不受影响。
-   *   --side-radius  选中条 / 悬停条的圆角。
-   *   --side-extend  由上面几个推导：选中条要向左多探出的距离 = rail + gap + 1(边框) - pill。
-   */
-  --side-inset-l: 36px;
-  --side-inset-r: 12px;
-  --side-rail: calc(var(--side-inset-l) + 6px);
-  --side-gap: 20px;
-  --side-pill: calc(var(--side-inset-l) - 8px);
-  --side-radius: 8px;
-  /* 选中 / 悬停的底色要**半透明**：选中那条的树线在它**下面**（方案 E），
-     不透明的话块里就是「没有线的一段」，块与线之间会出现一道硬边。
-     用 accent 调出来而不是直接拿 --sel-bg —— 后者不透明。 */
-  --side-sel: color-mix(in srgb, var(--accent) 18%, transparent);
-  /*
-   * 悬停底色：和界面别处的 hover 用同一个浓度（`--surface-2` 七成），不要再为「让线透出来」调淡。
-   * 线由 `.side-group::before` 画在 z-index: 1，hover 条在它下面 —— 鼠标扫过时线是连贯的；
-   * **只有选中那一条**反过来压在线之上（方案 E，见下面 `.side-i.on` 那条规则）。
-   */
-  --side-hover: color-mix(in srgb, var(--surface-2) 70%, transparent);
-  --side-extend: calc(var(--side-rail) + var(--side-gap) + 1px - var(--side-pill));
-}
-.sidebar {
-  position: relative;
-  z-index: 2; /* 凸起的投影要压在中间内容之上，才有"叠起来"的感觉 */
-  /* 字号只改文字，不缩放这一栏的盒子，滚动条才留在栏的边上 */
-  --pf: var(--pf-side, 1);
-  border-right: 1px solid var(--line-strong);
-  padding: 8px 0;
-  overflow: auto;
-  background: var(--surface);
-  /* 右缘一道极淡高光 + 贴着边的一层浅投影 = 略微凸起 */
-  box-shadow: inset -1px 0 0 var(--raise-hi), var(--raise-shadow);
-}
-.side-h {
-  padding: 10px var(--side-inset-r) 4px var(--side-inset-l);
-  font-size: calc(10px * var(--pf, 1)); letter-spacing: 0.08em; text-transform: uppercase;
-  color: var(--text-faint);
-}
-/*
- * 英文的侧边导航改 Title Case（每个词首字母大写，像 "Attention Is All You Need"）。
- *
- * 原来 `.side-h` 整段 uppercase（FILE / SEARCH / WATCH FOLDERS…），读起来像标签；
- * 用户 2026-12-12 要的是论文标题那种形态，于是英文下把分组名与子项一起改成 capitalize。
- *
- * `capitalize` 只把每个词的**第一个字符**变大写、其余原样 ——
- * 所以 MP3 / FLAC / SQLite 这类大小写敏感的写法不会被改坏；
- * 中文与日文没有大小写，这条对它们空转（不必再套语言判断，写了只是把意图写明）。
- * `.side-name`（用户起的播放列表名）刻意不在列：用户数据不归样式管。
- */
-:root[lang^="en"] .side-h,
-:root[lang^="en"] .side-label {
-  text-transform: capitalize;
-}
-/*
- * 豁免：含文件名的标签不能 capitalize。
- * `capitalize` 按「词」切，Chrome 把 `.` 也当词界 → "config.json" 会变成 "Config.Json"，
- * 那是文件名，不是散文。这条按 `data-pref` 精确点名，别扩散成「含点的都豁免」——
- * 以后有新的含文件名的项，照这条加一行就是了。
- */
-:root[lang^="en"] .s-nav [data-pref="win-config"] .side-label {
-  text-transform: none;
-}
-/* 标题整行是折叠开关。造型照 Obsidian：chevron 在文字左侧 */
-.side-toggle {
-  display: flex; align-items: center; gap: 5px;
-  width: 100%; text-align: left;
-  background: none; border: 0; cursor: pointer;
-  font-family: inherit;
-}
-.side-toggle:hover { color: var(--text-dim); }
-.side-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/*
- * 折叠 chevron：两条边构成的直角（⌄ / ›），不是实心三角。
- * 收起时角尖朝右（0°），展开时转 90° 朝下 —— 同一份 path，只转不换图。
- * 用 SVG 而不是 ▾：那个字形在中文字体里又小又胖，还随字体变。
- */
-.side-chev {
-  flex: none; width: 10px; height: 10px;
-  color: var(--text-faint);
-  transform: rotate(0deg);
-  transition: transform 0.14s ease, color 0.14s ease;
-}
-.side-chev path {
-  fill: none; stroke: currentColor;
-  stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
-}
-.side-chev.open { transform: rotate(90deg); }
-.side-toggle:hover .side-chev { color: var(--text-dim); }
-
-/*
- * 子树：缩进 + 左边一条竖线（Obsidian 的树线）。
- *
- * 竖线的位置不是「标题文字左缘」，而是**chevron 角尖稍右一点**（17px）：
- * chevron 占 10–20px，旋转 90° 后角尖在 15px 附近。线跑到标题下面的话，
- * 视觉上就不再是「挂在那个角上」了（用户原话：偏到十万八千里）。
- */
-.side-group {
-  /* 伪元素要拿它当定位祖先。线从这条边起算，再按 --rail-snap 拨到物理像素。 */
-  position: relative;
-  margin: 1px var(--side-inset-r) 5px var(--side-rail);
-  /* +1px 是给树线让出的位置（原来由 border-left 占着），文字起点保持不变 */
-  padding-left: calc(var(--side-gap) + 1px);
-}
-/*
- * 树线用**伪元素**画，而不是 border-left。
- *
- * 为什么非改不可：线的颜色曾被身下的色块决定 —— 底色实一点就「换了颜色」，淡一点就
- * 露出原色，两头都试过，没有一个能同时满足「位置对」和「颜色一致」。
- * 把线抬到 `z-index: 1` 之后，它画在行的背景**之上**，hover 是密是疏、透与不透都无所谓，
- * 线的颜色永远等于 `--line`。唯一的例外是**选中那一条**：它按方案 E 抬到 2，压在线之上
- * （见 `.side-group > .side-i.on`）—— 那是刻意的，不是漏掉的。
- *
- * `left` 用 --rail-snap 拨到最近的物理像素（0 就是 padding box 左缘，原来 border 的位置），
- * 宽度是 1 个物理像素（1px / dpr）。
- * 不要用 transform 去拨：平移会把这条 1px 线糊开，主界面就比选项树粗。
- */
-.side-group::before {
-  content: '';
-  position: absolute;
-  left: var(--rail-snap, 0px);
-  top: 0;
-  bottom: 0;
-  width: calc(1px / var(--dpr, 1));
-  background: var(--line);
-  z-index: 1;
-  pointer-events: none;
-}
-/*
- * 组内的行向左探出，正好压住那条竖线的位置：
- * 平时背景透明；选中 / 悬停时是圆角条，**线从条子上方穿过去**（Obsidian 就是这样）。
- * 文字起点不变（-extend 的外边距 + extend 的内边距）。
- */
-.side-group > .side-i,
-.side-group > .side-row,
-.side-group > .side-rename {
-  /* 向左探出到 --side-pill；文字起点不变（-extend + extend） */
-  margin-left: calc(-1 * var(--side-extend));
-  padding-left: var(--side-extend);
-  padding-right: var(--side-inset-r);
-  width: calc(100% + var(--side-extend));
-  border-radius: var(--side-radius);
-}
-.side-i {
-  display: flex; justify-content: space-between; align-items: center;
-  width: 100%; padding: 0 12px; height: calc(26px * var(--pf, 1));
-  font-size: calc(11.5px * var(--pf, 1)); color: var(--text-dim); text-align: left;
-}
-.side-i:hover { background: var(--surface-2); color: var(--text); }
-.side-i.on { color: var(--text); background: var(--sel-bg); }
-/* 组内：悬停 / 选中都用**半透明**底色，树线要从底下透出来 */
-.side-group > .side-i:hover,
-.side-group > .side-row:hover { background: var(--side-hover); }
-.side-group > .side-i.on { background: var(--side-sel); }
-/*
- * 选中的那一条**抬到树线之上**（方案 E，2026-11-08 定稿）。
- *
- * 六个候选都拍过对照图（a 原样 / b 线降不透明度 / c 0.5px / c2 两端淡出 / e 绿块压线）：
- * 用户看下来深浅两套主题里都是 E 最好看 —— 高亮块是**完整的一块**，线上不再从块里穿过去
- * 把它切成两半；hover 则保持在线之下（鼠标扫过时线照样连贯，不闪不跳）。
- *
- * 代价与取舍：块内的线会被 18% 的绿罩一层，颜色偏绿（深色 46,67,55 / 浅色 195,215,203）。
- * 这正是想要的效果 —— 线「属于」这一块，而不是浮在它上面。别把这个 z-index 去掉。
- */
-.side-group > .side-i.on { position: relative; z-index: 2; }
-.side-i em { font-style: normal; color: var(--text-faint); }
-/* 对调虚实：父级改实、子级改虚。字号和缩进不动，只换颜色。选中项仍是实字。 */
-html[data-side-weight="solid"] .side-h { color: var(--text); }
-html[data-side-weight="solid"] .side-i,
-html[data-side-weight="solid"] .side-row { color: var(--text-faint); }
-html[data-side-weight="solid"] .side-i:hover,
-html[data-side-weight="solid"] .side-i.on,
-html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
-/* 列表名可能很长：让名字吃掉剩余宽度并省略，条数永远贴在右边 */
-.side-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 就地改名：与条目同高，边框一亮就知道在编辑 */
-.side-rename { cursor: default; }
-.rename-input {
-  width: 100%; height: 20px; padding: 0 6px;
-  font-size: calc(11.5px * var(--pf, 1)); color: var(--text); background: var(--surface);
-  border: 1px solid var(--accent); border-radius: 3px;
-}
-.side-row {
-  display: flex; justify-content: space-between;
-  width: 100%; padding: 0 12px; height: calc(22px * var(--pf, 1)); align-items: center;
-  font-size: calc(11px * var(--pf, 1)); color: var(--text-dim); text-align: left;
-  border-radius: 0;
-}
-/* 它是一个入口（打开词表编辑器），所以要有可点的反馈；右端数字留到最后 */
-.side-row:hover { background: var(--surface-2); color: var(--text); }
-.warn { color: var(--warn); }
-
-/* 侧栏内联搜索（右键标题 →「搜索…」才出现）：占一行，只过滤标题关键词 */
-.side-search {
-  display: flex; align-items: center; gap: 4px;
-  height: calc(24px * var(--pf, 1));
-  margin-left: calc(-1 * var(--side-extend));
-  padding-left: var(--side-extend);
-  padding-right: var(--side-inset-r);
-  width: calc(100% + var(--side-extend));
-}
-.side-search-input {
-  flex: 1; min-width: 0; height: 20px; padding: 0 6px;
-  font: inherit; font-size: calc(11px * var(--pf, 1)); color: var(--text);
-  background: var(--surface); border: 1px solid var(--line-strong);
-  border-radius: 3px; outline: none;
-}
-.side-search-input:focus { border-color: var(--accent); }
-.side-search-x {
-  flex: none; width: 18px; height: 18px;
-  border: 0; border-radius: 3px; background: transparent;
-  color: var(--text-faint); font-size: calc(13px * var(--pf, 1)); line-height: 1;
-  cursor: pointer;
-}
-.side-search-x:hover { background: var(--surface-2); color: var(--text); }
-.side-empty { padding: 2px 12px 4px; font-size: calc(10.5px * var(--pf, 1)); color: var(--text-faint); }
-
-/*
- * 侧栏行里的文字：**一行到底，长了就收成三个点**（用户 2026-11-08）。
- *
- * 起因：播放列表名可以起得很长，侧栏又有最小宽度 —— 以前那句文字会硬挤压换行，
- * 而 `.side-i` 的高度是写死的 26px，换来的是「字叠在一起」。
- * 现在文字自己负责省略，行高/行距永远不变形。
- *
- * `min-width: 0` 不能省：flex 子项的默认最小宽度是内容宽度，
- * 少了它 `text-overflow` 根本不会触发（这是这类 bug 的唯一常见原因）。
- *
- * `.side-label` = 固定文案（参与最小宽度测量）；`.side-name` = 用户数据（不参与，
- * 否则一个超长列表名能把侧栏顶到半屏）。两者的样式一样，只有测量的筛选条件不同。
- */
-.side-label,
-.side-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: left;
-}
-/*
- * 计数/数字永远不许被压：它是 right 端的锚点，缩了就没有参照物。
- *
- * `margin-left: 10px` —— 省略号和数字之间必须留出呼吸（用户 2026-11-08：
- * 「省略号不要顶到后面的数字」）。`min-width: 2ch` 让一位数和两位数的数字
- * **左缘对齐**，于是不管计数是 8 还是 18，文字那侧被吃掉多少都一样，
- * 省略号的终点不会因为数字位数变来变去。
- */
-.side-i > .num,
-.side-row > .num {
-  flex: none;
-  margin-left: 10px;
-  min-width: 2ch;
-  text-align: right;
-}
 
 .main {
   position: relative;
@@ -9346,14 +7110,6 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
   position: relative;
 }
 .d-head { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
-.d-progress {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-  font-size: calc(12.5px * var(--pf, 1));
-}
-.d-progress .k { color: var(--text-dim); flex: none; }
 .pf-row {
   display: flex;
   align-items: center;
@@ -9362,35 +7118,6 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 }
 .pf-name { width: 88px; flex: none; }
 .pf-color { width: 28px; height: 18px; padding: 0; border: 1px solid var(--line); background: var(--surface); }
-.d-head h2 {
-  margin: 0 0 3px; font-size: calc(15px * var(--pf, 1)); font-weight: 500; letter-spacing: 0.02em;
-  display: flex; align-items: center; gap: 8px;
-  /* 预设补全的下拉贴着标题长出来；不给 h2 定位，它就会跑到整个 detail 的某个祖先上 */
-  position: relative;
-}
-.d-head p { margin: 0; font-size: calc(11px * var(--pf, 1)); }
-.d-head .subtitle {
-  margin: 0 0 4px; font-size: calc(11px * var(--pf, 1)); color: var(--text-dim); line-height: 1.45;
-}
-/* 标题下这几行都是「键：值」。键用同一档暗色（--text-faint），别名以前单独写成 --text-dim，深色里会比专辑序号亮一截。 */
-.d-head .d-kv {
-  color: var(--text-faint);
-  font-size: calc(11px * var(--pf, 1));
-  margin: 0 0 2px;
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-}
-.d-head .d-kv > .k { color: var(--text-faint); flex: none; }
-.d-head .d-kv-v { position: relative; flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.d-head .alias-line { margin-top: 2px; }
-.d-album-no .edit-input { width: 58px; height: 18px; padding: 0 4px; font-size: calc(11px * var(--pf, 1)); }
-.d-movement-no .edit-input { width: 58px; height: 18px; padding: 0 4px; font-size: calc(11px * var(--pf, 1)); }
-/* 所属作品：作品标题可能比专辑名长，补全框封在 320px 以内，别把详情栏撑开 */
-.work-sug { min-width: 200px; max-width: 320px; }
-.work-sug li { display: block; }
-/* 乐章序号与标题里手写的「第X乐章」对不上时：橙色警示（沿用项目已有的 --warn） */
-.d-movement-no .editable.warn { color: var(--warn); }
 
 /* 封面：缩略图 + 占位 */
 /* ---- 音源与录音版本 ----
@@ -9549,65 +7276,13 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 .inst-tag { padding: 1px 7px; border-radius: 8px; background: var(--surface-2); color: var(--text-faint); font-size: calc(10.5px * var(--pf, 1)); }
 .lyric-how { color: var(--accent); font-size: calc(10.5px * var(--pf, 1)); }
 
-.play-btn {
-  margin-left: auto; flex: none;
-  width: 22px; height: 22px; border-radius: 50%;
-  border: 1px solid var(--line-strong); color: var(--text-dim);
-  font-size: calc(9px * var(--pf, 1)); line-height: 1;
-}
-.play-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
-.play-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
-.moods { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; position: relative; }
-
-/* 字段补全下拉（流派 / 情绪）：贴着输入框下沿长出来，不挤动下面的模块 */
-.field-sug {
-  position: absolute; z-index: 40; top: 100%; left: 0;
-  margin: 2px 0 0; padding: 3px; list-style: none;
-  min-width: 168px; max-width: 260px; max-height: 208px; overflow: auto;
-  background: var(--surface); border: 1px solid var(--line-strong);
-  border-radius: 4px; box-shadow: var(--shadow);
-  cursor: default;
-}
-.field-sug li {
-  display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
-  padding: 3px 6px; border-radius: 3px; cursor: pointer;
-  font-size: calc(11.5px * var(--pf, 1)); color: var(--text); line-height: 1.5;
-}
-.field-sug li.on { background: var(--sel-bg); }
-.field-sug em { color: var(--text-faint); font-style: normal; font-size: calc(10px * var(--pf, 1)); }
-/* 标题预设：名字长得像标识符、模板原文也是模板文本，都跟着 `--tpl-font` 走
-   （默认仍是等宽，所以外观不变；改字体时和选项里那两块一起变） */
-.title-sug { min-width: 320px; max-width: min(520px, 88vw); }
-.title-sug li { display: block; }
-.title-sug .sug-name { font-family: var(--tpl-font, var(--font-text)); color: var(--accent); font-size: calc(11.5px * var(--pf, 1)); }
-.title-sug .sug-template {
-  display: block;
-  margin-top: 1px;
-  color: var(--text-dim);
-  font-family: var(--tpl-font, var(--font-text));
-  font-size: calc(10px * var(--pf, 1));
-  line-height: 1.45;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.mood {
-  font-size: calc(10px * var(--pf, 1)); color: var(--text-dim);
-  border: 1px solid var(--line); border-radius: 9px;
-  padding: 0 6px; line-height: 15px;
-}
-/* 体裁 / 曲式：每行一个可双击编辑的值，候选框贴着这一行长出来
-   （position: relative 必须挂在**单行**的容器上；挂在整块上，
-   第一行的候选会飘到第二行下面去） */
-.d-pick { position: relative; }
 
 .d-sec { padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .d-h {
   font-size: calc(10px * var(--pf, 1)); letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--text-faint); margin-bottom: 7px;
 }
-/* 「乐器组合（Instrumentation）」是中英混排，不能被 uppercase 把英文拉成全大写 */
-.d-h.plain { text-transform: none; letter-spacing: 0.03em; font-size: calc(10.5px * var(--pf, 1)); }
 /*
  * 详情里的「标签：值」一律左对齐。
  * 原来是 label 左、值右对齐（space-between）：值一长就把 label 挤去换行，
@@ -9631,79 +7306,6 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 .k::after { content: '：'; color: var(--text-faint); }
 html[lang='en'] .k::after { content: ': '; }
 
-/*
- * 双击可编辑的值：平时就是一段文字，悬停才显出「这里能改」。
- * 不做常驻输入框 —— 详情面板首先是读的地方，满屏 input 会把标题、
- * 调性链、制作名单压成一张表单，视觉重心全跑到框线上。
- */
-.editable { border-radius: 2px; cursor: text; }
-.editable:hover {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  box-shadow: inset 0 -1px 0 var(--accent);
-}
-/* 空值占位（未标注）：淡，但和正常值一样能双击录入 */
-.empty .editable,
-.editable.empty { color: var(--text-faint); }
-/* 拍号 / 速度的「未标注」：不斜体，字号与下方调性那一行一致（11px）；
-   它只是没填，不是另一种值，不该看起来像另一类字段。 */
-.editable.untagged { color: var(--text-faint); font-style: normal; font-size: calc(11px * var(--pf, 1)); }
-/* pre：保留标题里手打的连续空格（nowrap 会把多空格折成一个）。
-   仍然不换行、超出省略，和原来的单行行为一致。 */
-.d-head h2 .title-text { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-.edit-input {
-  width: 100%; min-width: 0;
-  font: inherit; font-size: calc(11.5px * var(--pf, 1)); line-height: 1.45;
-  color: var(--text); background: var(--surface-2);
-  border: 1px solid var(--accent); border-radius: 2px;
-  padding: 1px 4px; outline: none;
-}
-.edit-input.title { font-size: calc(15px * var(--pf, 1)); font-weight: 500; letter-spacing: 0.02em; }
-.d-head h2 .edit-input.title { flex: 1 1 auto; width: auto; }
-/* 拍号类型（派生值）：跟在「130 BPM」后面，小一号、淡一点。
-   有歧义的拍号（分子 4）颜色稍亮，提示这里有个 ⓘ 可看。 */
-.mt-type { font-size: calc(10px * var(--pf, 1)); color: var(--text-faint); letter-spacing: 0.02em; }
-.mt-type.amb { color: var(--text-dim); }
-/* 圆圈 i：**紧挨在「复拍子」右边**，13px ≈ 这一行的字号高度，
-   和文字**同一水平线**（不是上标，也不许往下掉）。
-   和文字之间留 5px，别黏在一起。
-
-   对齐这两个像素很讲究：`inline-flex` 的基线取内部**最后一个行内盒**的基线。
-   以前里面是一个「i」字符 → 基线是**字的基线**（比盒子底边高约 3px），所以 `1.5px` 够；
-   现在里面是 SVG（替换元素）→ 基线**就是它的下边缘**，同样的 `1.5px` 会把整圈抬高 3px
-   （实测中线 237.94 vs 文字 240.94，冒烟当场判红）。所以这里是 `-2px`。
-   换图标实现（SVG ↔ 字符）时**必须重跑那条中线断言**，别按旧值硬调。
-
-   为什么画 SVG 而不是「11px 方块 + 1px 描边 + border-radius: 50%」：
-   那个圆环在 125% 界面缩放下落在半像素上，Chromium 只能按 1.25 个设备像素去糊，
-   用户看到的就是「锯齿感很重」。SVG 是矢量，同样面积下边缘采样更干净。
-
-   尺寸为什么是 13 而不是 11/12：12px 里塞「1px 圆环 + 1px 的点 + 1px 的竖线」，
-   三条线全是半覆盖，1x 屏上会糊成一根没有点的竖条（实测点那一行只有 65/255 的亮度）。
-   13px 多一行像素之后：圆环最外圈能吃满整格（127/255）、点是一整格、点和竖线之间
-   还留出一整行空 —— 这才是能认出来的 ⓘ。 */
-.mt-i {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 13px;
-  height: 13px;
-  margin-left: 5px;
-  color: var(--accent);
-  /* SVG 的下边缘就是 inline-flex 的基线，-2px 才和 10px 字号的中线齐平（见上面的说明） */
-  vertical-align: -2px;
-  cursor: help;
-  outline: none;
-  border-radius: 50%;
-}
-.mt-i svg {
-  display: block;
-  /* 几何精度：不要为了「清晰」把圆整成方块像素（那才是真正的锯齿） */
-  shape-rendering: geometricPrecision;
-}
-/* 钉住时加一圈淡光晕：一眼能看出「这个气泡是点开的，不会自己消失」 */
-.mt-i.pinned {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
-}
 /* 说明气泡：Teleport 到 body + position: fixed（坐标由 openMeterTip 算）。
    留在 `.detail` 里一定会被裁 —— 那是 overflow:auto，气泡比右栏还宽。
    字体用界面字体而不是等宽：这段是中文说明，等宽读起来累。
@@ -9729,37 +7331,7 @@ html[lang='en'] .k::after { content: ': '; }
   cursor: text;
 }
 
-/* 拍号与速度是短值，撑满一行会把「· 120 BPM」推走 */
-.edit-input.meter { width: 46px; }
-.edit-input.bpm { width: 54px; }
-.keys > .edit-input { flex: 1 1 auto; width: auto; }
-.moods > .edit-input { flex: 1 1 auto; width: auto; }
-.moods.empty .editable { font-size: calc(10.5px * var(--pf, 1)); }
-/* 调性是一串「c dorian → c natural minor → …」。每个调名是整体、不拆字，
-   放不下时整组换到下一行 —— 断在 "f" 和 "natural minor" 之间是最难看的那种 */
-.d-row > .keys { display: flex; flex-wrap: wrap; gap: 0 5px; line-height: 1.6; font-size: calc(11px * var(--pf, 1)); }
-.keys .key-item { white-space: nowrap; }
-.keys .arrow { color: var(--text-faint); margin-right: 5px; }
-/* 制作名单里人名很长，允许换行，不要挤成一条 */
-.d-row > .credit { font-size: calc(11px * var(--pf, 1)); line-height: 1.5; }
 .inline { display: inline-flex; align-items: center; gap: 6px; }
-
-.tag-group { margin-bottom: 8px; }
-.tag-dim { font-size: calc(10px * var(--pf, 1)); color: var(--text-faint); margin-bottom: 4px; }
-.tag-list { display: flex; flex-wrap: wrap; gap: 4px; }
-.tag .x {
-  color: var(--text-faint); font-size: calc(11px * var(--pf, 1)); line-height: 1;
-  padding: 0 0 0 2px;
-}
-.tag:hover .x { color: var(--accent); }
-.picker-row { margin-top: 6px; }
-
-/* 乐器组合里的子块：摘要下面挂「乐器」「演奏技法」，靠一道竖线分层 */
-.d-sub { margin-top: 10px; }
-.d-sub-h {
-  font-size: calc(10px * var(--pf, 1)); color: var(--text-faint); margin-bottom: 5px;
-  padding-left: 6px; border-left: 2px solid var(--line);
-}
 
 /*
  * 详情空白处的右键菜单（模块显隐）。

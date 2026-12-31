@@ -10,6 +10,7 @@ import { installHotkeyShield } from './hotkeyshield';
 import { installInputMode } from './inputmode';
 import { installSlimScroll } from './slimscroll';
 import './styles/tokens.css';
+import './styles/sidebar.css';
 
 document.documentElement.style.setProperty('--dpr', String(window.devicePixelRatio || 1));
 

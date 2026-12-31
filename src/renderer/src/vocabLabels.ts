@@ -1,4 +1,5 @@
 import { reactive } from 'vue';
+import { t } from './i18n';
 
 /**
  * 流派 / 体裁 / 曲式 / 情绪词表的渲染层缓存。
@@ -131,4 +132,14 @@ export function moodIdOf(text: string): string {
 export function genreNameOf(text: string): string {
   const hit = find('genre', text);
   return hit ? hit.name : text.trim();
+}
+
+/**
+ * 标签维度的显示名。文案在词典里，键是 `dim.<维度>`；
+ * 库里出现词典没收录的新维度就原样显示，不做丢弃。
+ */
+const DIM_KEYS = new Set(['instrument', 'instrument_technique', 'composition', 'genre', 'period', 'mood', 'form', 'composition_type']);
+
+export function dimLabel(dim: string) {
+  return DIM_KEYS.has(dim) ? t(`dim.${dim}`) : dim;
 }
