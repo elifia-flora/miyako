@@ -5555,6 +5555,8 @@ onBeforeUnmount(() => {
            悬停给完整文件名（同名的无损/有损版本靠它区分） -->
       <span v-if="audioLine" class="faint num" :title="audioMeta?.name ?? ''">{{ audioLine }}</span>
       <span v-if="audioLine" class="sep">|</span>
+      <span class="faint num" :title="t('prefs.zoom')">{{ Math.round(uiZoom * 100) }}%</span>
+      <span class="sep">|</span>
       <span class="faint">Electron {{ meta?.electron }}</span>
     </footer>
 
