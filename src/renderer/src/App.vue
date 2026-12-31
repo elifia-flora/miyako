@@ -743,13 +743,15 @@ function startSplit(side: 'left' | 'right', ev: PointerEvent, x0?: number) {
    * 手感是「跟不上手」。
    */
   splitStartW = collapsed ? 0 : side === 'left' ? leftShown.value : rightW.value;
-  // 指针捕获：拖出 7px 手柄也不会断（否则手一快就丢事件）
+  // 指针捕获：拖出手柄范围也不会断（否则手一快就丢事件）
   try {
     (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
   } catch {
     /* 合成事件没有指针可捕获 */
   }
   document.body.classList.add('resizing');
+  // 只让正在拖的那一条手柄亮：两边共用一个 body.resizing 会把另一侧也点亮
+  document.body.dataset.resizeSide = side;
   ev.preventDefault();
 }
 
@@ -818,6 +820,7 @@ function endSplit() {
   splitOverpull = 0;
   splitFromCollapsed = false;
   document.body.classList.remove('resizing');
+  delete document.body.dataset.resizeSide;
   pushPanelSizes();
 }
 
@@ -6924,7 +6927,8 @@ body.resizing .body { transition: none; }
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 7px;
+  /* 识别区 15px 宽，高亮带铺满整个识别区；要抓得稳别改窄 */
+  width: 15px;
   z-index: 4;
   cursor: col-resize;
   background: transparent;
@@ -6934,19 +6938,29 @@ body.resizing .body { transition: none; }
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 3px;
-  width: 1px;
-  background: var(--accent);
+  left: 0;
+  /* 高亮带 = 整个识别区（15px），不透明实心色：浅色 #D9EDE4，深色见下方 #23382D */
+  width: 100%;
+  background: #D9EDE4;
   opacity: 0;
   transition: opacity 120ms ease;
 }
-.vsplit:hover::after { opacity: 0.55; }
-/* 收起时列宽是 0，手柄要贴住窗口边 —— 别用负值跑到窗口外，抓不到了 */
-.vsplit.left { left: max(0px, calc(var(--left-w, 196px) - 3px)); }
-.vsplit.right { right: max(0px, calc(var(--right-w, 344px) - 3px)); }
+:root[data-theme='dark'] .vsplit::after { background: #23382D; }
+.vsplit:hover::after { opacity: 1; }
+/* 左手柄跨在左栏边界上，两侧各探 7px；收起时列宽是 0，贴住窗口边（别用负值跑到窗口外） */
+.vsplit.left { left: max(0px, calc(var(--left-w, 196px) - 7px)); }
+/*
+ * 右手柄整个收进右侧详情面板内侧：识别区不再跨到主区那半边。
+ * 曲目列表的自绘滚动条（#slim-layer，z-index 9000，热区 20px）压在右缘，
+ * 跨界的左半截会被它盖住；收进来之后 15px 全落在详情面板里，不与滚动条抢指针。
+ * 收起时右列宽是 0：手柄自然回到窗口最右边，仍在窗口内。
+ */
+.vsplit.right { right: max(0px, calc(var(--right-w, 344px) - 15px)); }
 /* 拖动中：整窗都是 col-resize，且不许选中文字（否则会拖出一片蓝色） */
 body.resizing { cursor: col-resize; user-select: none; }
-body.resizing .vsplit::after { opacity: 0.9; }
+/* 只有正在拖的那条手柄高亮（dataset 在 startSplit / endSplit 里维护）；视觉是不透明的整条色带 */
+body[data-resize-side='left'] .vsplit.left::after,
+body[data-resize-side='right'] .vsplit.right::after { opacity: 1; }
 
 /*
  * 边缘把手 —— 鼠标靠近栏边界才浮出的小方块（用户 2026-11-08）。

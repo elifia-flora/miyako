@@ -372,21 +372,24 @@ onBeforeUnmount(() => {
 .gside-i.on { background: var(--sel-bg); color: var(--text); }
 
 /* 手柄压在侧栏右缘；类名用 .vsplit —— .splitter 在别处是「面板横分隔条」 */
+/* 与主窗口一致：两侧各探 7px，共 15px 的识别区，1px 细线居中 */
 .vsplit {
   position: absolute; top: 0; bottom: 0;
-  left: calc(var(--side-w, 190px) - 3px);
-  width: 7px; z-index: 4;
+  left: calc(var(--side-w, 190px) - 7px);
+  width: 15px; z-index: 4;
   cursor: col-resize;
 }
+/* 与主窗口一致：高亮带铺满整个 15px 识别区 */
 .vsplit::after {
   content: '';
-  position: absolute; top: 0; bottom: 0; left: 3px; width: 1px;
-  background: var(--accent); opacity: 0;
+  position: absolute; top: 0; bottom: 0; left: 0; width: 100%;
+  background: #D9EDE4; opacity: 0;
   transition: opacity 120ms ease;
 }
-.vsplit:hover::after { opacity: 0.55; }
+:root[data-theme='dark'] .vsplit::after { background: #23382D; }
+.vsplit:hover::after { opacity: 1; }
 body.resizing { cursor: col-resize; user-select: none; }
-body.resizing .vsplit::after { opacity: 0.9; }
+body.resizing .vsplit::after { opacity: 1; }
 
 .gmain { flex: 1; min-width: 0; min-height: 0; }
 .empty { padding: 40px; text-align: center; }
