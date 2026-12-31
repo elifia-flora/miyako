@@ -28,6 +28,8 @@ smoke-probe.log
 err.log
 # 本地临时工具环境（截图裁剪等），不进仓库
 .tools/
+# 验证脚本留下的数据副本，不进仓库
+tools/data/
 
 # 音乐母带不进仓库：assets/ 里放着几十 MB 的 FLAC，git 存它会毁掉整个仓库的体积，而且大部分也没有版权
 *.flac
