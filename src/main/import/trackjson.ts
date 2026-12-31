@@ -3,6 +3,9 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { trackFileCandidates } from '../../shared/trackfile.js';
 import { normalizeLang } from '../../shared/lang.js';
+import { fileRefOf } from '../../shared/recording-ref.js';
+import { foldCaseFor } from '../../shared/monitor.js';
+import type { LibraryRoot } from '../../shared/types';
 import { writeFileAtomic } from '../atomic-write.js';
 
 /**
@@ -14,9 +17,10 @@ import { writeFileAtomic } from '../atomic-write.js';
  * 换台机器、删掉 atlas.db、或者只是想看一份能进 git 的档案，就全没了。
  *
  * 三条约定：
- * 1. **只写作品层**。演奏家 / 乐团 / 指挥 / 混音母带 / 发行年属于录音版本
- *    （`recording` 表），不进 JSON —— 同一部作品有 N 个录音，写进去就得先定「哪一个算数」，
- *    而这个信息在 schema v2 里本来就没有位置。
+ * 1. **作品层 + 录音清单都写**。schema v4 起每个录音版本整份进 `recordings`
+ *    （id / 顺序 / 默认标记 / 演奏与制作信息 / `file` 引用）。以前只写主录音的
+ *    `timeline.audioPath`，删库就只剩一条 —— 等于录音层只有 SQLite 一个真相。
+ *    音频**文件本身**不进 JSON，只存引用：根 + 相对路径 / 绝对路径 / data/ 内路径。
  * 2. **uuid 就是库里 `track.id`**。不带它的话，`seed` 只能按标题算哈希 id，
  *    下次启动会为同一首曲子再插一行（标题一样、id 不一样）。老档案没有 uuid，
  *    写回时**认领**同名文件，而不是另建一份。
@@ -66,7 +70,80 @@ function put<T>(value: T): T | null {
 /* 数据库 → 文档                                                       */
 /* ------------------------------------------------------------------ */
 
-export function buildTrackDoc(db: Database.Database, trackId: string): any | null {
+/**
+ * 媒体路径根由主进程注入（config 里改一次就要跟着换，所以给 getter 而不是值）。
+ * 没注入时退回空表：所有录音路径写成 `kind: 'abs'`，行为和以前一致。
+ */
+let rootsProvider: () => LibraryRoot[] = (): LibraryRoot[] => [];
+export function setLibraryRootsProvider(fn: () => LibraryRoot[]) {
+  rootsProvider = fn;
+}
+
+/** 当前媒体路径根（seed 还原录音时要拿它解析引用） */
+export function currentLibraryRoots(): LibraryRoot[] {
+  return rootsProvider();
+}
+
+const FOLD = foldCaseFor(process.platform);
+
+/** 只留有值的键：JSON 是给人看/手改的源，不要到处是 `"` 和 0 */
+function compact(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === null || v === undefined || v === '') continue;
+    if (Array.isArray(v) && !v.length) continue;
+    if (typeof v === 'object' && !Array.isArray(v) && v && !Object.keys(v).length) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * 一条录音 → JSON。字段名与库列一一对应，只做 camelCase 与嵌套归拢：
+ * 文件引用进 `file`（可移植），技术参数进 `media`（跟着文件走，不是作品属性）。
+ */
+function recordingToDoc(r: any, dataDir: string): Record<string, unknown> {
+  const file = r.file_path
+    ? fileRefOf(r.file_path, { dataDir, roots: rootsProvider(), foldCase: FOLD })
+    : null;
+  const performers = safeJson(r.performers);
+  const media = compact({
+    durationMs: r.duration_ms ?? undefined,
+    format: r.format ?? undefined,
+    sampleRate: r.sample_rate ?? undefined,
+    channels: r.channels ?? undefined,
+    bits: r.bits ?? undefined,
+  });
+  return compact({
+    id: r.id,
+    parentId: r.parent_id ?? undefined,
+    label: r.label ?? undefined,
+    catalogNo: r.catalog_no ?? undefined,
+    performers: Array.isArray(performers) ? performers : undefined,
+    orchestra: r.orchestra ?? undefined,
+    conductor: r.conductor ?? undefined,
+    soloist: r.soloist ?? undefined,
+    credits: safeJson(r.credits_json),
+    recordingPlace: r.recording_place ?? undefined,
+    recordedYear: r.recorded_year ?? undefined,
+    mixEngineer: r.mix_engineer ?? undefined,
+    masteringEngineer: r.mastering_engineer ?? undefined,
+    releaseYear: r.release_year ?? undefined,
+    note: r.note ?? undefined,
+    link: r.link ?? undefined,
+    /** 非默认就省略：默认只有一个，写 `false` 只会让 diff 变吵 */
+    isDefault: r.is_default === 1 ? true : undefined,
+    seqOrder: r.seq_order ?? 0,
+    audioOffsetMs: r.audio_offset_ms || undefined,
+    file: file ?? undefined,
+    media: Object.keys(media).length ? media : undefined,
+    fileHash: r.file_hash ?? undefined,
+    lyrics: r.lyrics_rel ?? undefined,
+    cover: r.cover_rel ?? undefined,
+  });
+}
+
+export function buildTrackDoc(db: Database.Database, trackId: string, dataDir = ''): any | null {
   const t = db.prepare(`SELECT * FROM track WHERE id = ? AND deleted_at IS NULL`).get(trackId) as any;
   if (!t) return null;
 
@@ -118,21 +195,31 @@ export function buildTrackDoc(db: Database.Database, trackId: string): any | nul
   const meterNum = a?.meter_num ?? null;
   const meterDen = a?.meter_den ?? null;
 
-  /** 原点偏移逐版本存；JSON 只有一个位置，取主录音那一份（与 getTrack 同口径） */
-  const defaultRec = db
-    .prepare(
-      `SELECT audio_offset_ms FROM recording
-        WHERE track_id = ? AND deleted_at IS NULL AND is_default = 1 LIMIT 1`
-    )
-    .get(trackId) as any;
+  /**
+   * 录音版本整份进 JSON（schema v4）。以前只写主录音的 audioPath，于是删库就只剩一条
+   * ——「JSON 是源、SQLite 是缓存」对录音层不成立。现在每个版本都带 id / 顺序 / 默认标记 /
+   * 元信息与 `file` 引用，seed 能从 JSON 原样重建。
+   */
+  const recRows = db
+    .prepare(`SELECT * FROM recording WHERE track_id = ? AND deleted_at IS NULL ORDER BY seq_order, seq`)
+    .all(trackId) as any[];
+  /** 原点偏移逐版本存；JSON 的这个位置仍取主录音（老版本读它，新版本读 recordings） */
+  const defaultRec = recRows.find((r) => r.is_default === 1) ?? recRows[0] ?? null;
   const offsetMs = defaultRec?.audio_offset_ms ?? a?.audio_offset_ms ?? 0;
 
   const doc = {
-    schemaVersion: 3,
+    schemaVersion: 4,
+    /**
+     * 单曲的音质策略。空表示「跟随全局」—— 写 `null` 只会让每份档案多一行噪音，
+     * 而「没写」和「跟随」本来就是同一件事。
+     */
+    audioPolicy: t.audio_policy === 'all' || t.audio_policy === 'highest' ? t.audio_policy : undefined,
     /** = track.id。seed 优先用它，保证「同一首」不会因为改名而变成两条 */
     uuid: t.id,
     /** 乐章子项指向母作品；独立作品 / 母作品自身为 null（纯加法，老档案无此键即 null） */
     parentId: t.parent_id ?? null,
+    /** 乐章序号（1 起）。独立作品 / 未标注不写；老档案缺这个键时 seed 按当时的列表顺序兜底 */
+    movementNo: t.movement_no ?? undefined,
     title: {
       original: t.title,
       /**
@@ -207,6 +294,7 @@ export function buildTrackDoc(db: Database.Database, trackId: string): any | nul
         note: m.note ?? null,
       })),
     },
+    recordings: recRows.map((r) => recordingToDoc(r, dataDir)),
     events: events.map((e) => ({
       lane: e.lane,
       tick: e.tick,
@@ -241,6 +329,27 @@ interface FileIndex {
 }
 
 let cache: FileIndex | null = null;
+
+/**
+ * 把「刚刚整目录读过一遍」的结果交给索引缓存。
+ *
+ * 为什么需要它：启动时 `seedFromTracks` 已经把 `data/tracks/*.json` 全部读出来解析过了，
+ * 紧接着 `syncMissingTrackJson` 又要一次索引，`indexOf()` 于是把同一批文件**再读一遍**。
+ * 224 份档案时这一遍约 50ms，按每首 0.24ms 线性涨 —— 曲库上千首就是半秒起。
+ *
+ * 只接受**盘上确实如此**的映射（seed 里补写过 uuid 的，要传新值；没补写的要传 null），
+ * 否则缓存会把「这个文件有 uuid」说谎，之后 `writeTrackJson` 认领档案时会挑错文件。
+ * 任何一次写盘都会把 `cache` 置空（见文件末尾），所以这里不需要额外的失效机制。
+ */
+export function primeFileIndex(dir: string, pairs: { file: string; uuid: string | null }[]): void {
+  const byId = new Map<string, string>();
+  const byFile = new Map<string, string>();
+  for (const p of pairs) {
+    if (p.uuid) byId.set(p.uuid, p.file);
+    byFile.set(p.file, p.uuid ?? '');
+  }
+  cache = { dir, byId, byFile };
+}
 
 function readDocFile(file: string): any | null {
   try {
@@ -328,7 +437,7 @@ export interface WriteResult {
  * 返回 null 表示这首曲目不存在（已删 / id 不对）。
  */
 export function writeTrackJson(ctx: JsonCtx, trackId: string): WriteResult | null {
-  const doc = buildTrackDoc(ctx.db, trackId);
+  const doc = buildTrackDoc(ctx.db, trackId, ctx.dataDir);
   if (!doc) return null;
 
   const dir = tracksDir(ctx.dataDir);
@@ -338,6 +447,25 @@ export function writeTrackJson(ctx: JsonCtx, trackId: string): WriteResult | nul
   const name = resolveName(dir, trackId, doc.title.original);
   const current = idx.byId.get(trackId);
   let created = !fs.existsSync(path.join(dir, name));
+
+  /**
+   * 写回前先看原文件，把我们**不认识**的顶层键原样带回去。
+   *
+   * 为什么必须做（2026-12-07）：`buildTrackDoc` 是从库里重建的，只认识当前 schema 的字段。
+   * 于是任何「更新版本写进去、旧版本读回来再写」的过程，都会把新字段整段抹掉 ——
+   * 已经真实发生过一次：0.99.6 不认识 `recordings`（schema v4），用户拿它编辑一下，
+   * 八个版本就从 JSON 里消失。旧版没法改，但**新版必须保证自己不是下一个凶手**：
+   * 以后 v5 加字段、用户手加自定义键，都不会被 v4 覆盖掉。
+   *
+   * 只保留原文件有、我们没写的键；同名键仍以库为准（库是当前版本的真相）。
+   */
+  const oldPath = current ? path.join(dir, current) : path.join(dir, name);
+  const old = fs.existsSync(oldPath) ? readDocFile(oldPath) : null;
+  if (old && typeof old === 'object' && !Array.isArray(old)) {
+    for (const key of Object.keys(old)) {
+      if (!(key in doc)) doc[key] = old[key];
+    }
+  }
 
   if (current && current !== name) {
     try {
@@ -386,6 +514,32 @@ export function syncMissingTrackJson(ctx: JsonCtx): string[] {
     if (res?.created) filled.push(`${r.title} → ${res.file}`);
   }
   return filled;
+}
+
+/**
+ * 迁移 016 之后把库里的乐章序号补写回 JSON 源文件。
+ *
+ * 如果只在用户下次编辑时才写，删库重建就会丢掉显式序号（老 JSON 没有这个键，
+ * seed 只能按文件顺序猜）。这里只碰「有父作品且 JSON 里的 movementNo 还不同」的乐章，
+ * 正常启动没有变化时一次 readFile 就跳过，不会反复写盘。
+ */
+export function syncMovementNoJson(ctx: JsonCtx): string[] {
+  const dir = tracksDir(ctx.dataDir);
+  const idx = indexOf(dir);
+  const rows = ctx.db
+    .prepare(`SELECT id, movement_no FROM track WHERE deleted_at IS NULL AND parent_id IS NOT NULL AND movement_no IS NOT NULL`)
+    .all() as any[];
+  const written: string[] = [];
+  for (const r of rows) {
+    const file = idx.byId.get(r.id);
+    if (!file) continue; // 缺 JSON 的由 syncMissingTrackJson 补，这里只管已落盘的
+    const doc = readDocFile(path.join(dir, file));
+    const cur = Math.round(Number(doc?.movementNo));
+    if (doc && Number.isFinite(cur) && cur === r.movement_no) continue;
+    const res = writeTrackJson(ctx, r.id);
+    if (res) written.push(`${r.id} → ${res.file}`);
+  }
+  return written;
 }
 
 /** 软删时把 JSON 移进 `.archive`。返回归档后的文件名（没找到文件就返回 null） */

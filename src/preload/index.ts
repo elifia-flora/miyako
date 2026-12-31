@@ -3,6 +3,29 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 const invoke = ipcRenderer.invoke.bind(ipcRenderer);
 
 const api = {
+  /**
+   * 平台。渲染层靠它决定路径的**显示形态**（Windows 反斜杠、目录补尾 `\`）。
+   * 存储形式一律是规范化的正斜杠，`shared/paths.js` 只负责“读出来给人看”。
+   */
+  platform: process.platform,
+  /**
+   * 剪贴板。
+   *
+   * 两个都不能用“看起来更顺手”的方案：
+   *   - `navigator.clipboard`：打包后页面是 `file://`，不是安全上下文，直接 undefined；
+   *   - 在 preload 里 `import { clipboard }`：渲染进程开着 sandbox（RENDERER_SANDBOX），
+   *     preload 只能拿到极少数模块，`clipboard` 不在其中（调用会静默失败 —— 实测过，
+   *     `writeText` 不报错但剪贴板是空的）。
+   *
+   * 所以走 IPC。**Electron 44 起 `clipboard` 本身是异步的**（`readText()` 返回 Promise），
+   * 同步通道 `sendSync` 拿不到值 —— 实测会得到 `[object Promise]`。
+   */
+  clipboard: {
+    writeText: (t: string) => invoke('clipboard:write', String(t ?? '')),
+    readText: () => invoke('clipboard:read'),
+  },
+  /** 在系统文件管理器里选中这个文件（路径项右键用） */
+  showItem: (p: string) => invoke('shell:show-item', p),
   meta: () => invoke('app:meta'),
   search: {
     suggest: (input: string) => invoke('search:suggest', input),
@@ -31,6 +54,8 @@ const api = {
     pickAudioFiles: () => invoke('dialog:pick-audio'),
     /** 扫出这个目录里库里还没有的音频；recursive 由界面复选框决定 */
     pickAudioFolder: (recursive: boolean) => invoke('dialog:pick-audio-folder', recursive),
+    /** 选一个目录（媒体路径根）。只回路径，不写配置 */
+    pickDirectory: () => invoke('dialog:pick-directory'),
   },
   /**
    * 监控目录：配置存在 config.json 的 `monitor` 段，运行时状态全在主进程。
@@ -85,6 +110,7 @@ const api = {
   tracks: {
     list: (q: unknown) => invoke('tracks:list', q),
     get: (id: string) => invoke('tracks:get', id),
+    works: () => invoke('tracks:works'),
     upsert: (p: unknown) => invoke('tracks:upsert', p),
     create: (p: unknown) => invoke('tracks:create', p),
     /**
@@ -92,6 +118,9 @@ const api = {
      * 路径由 pathForFile 从系统拖放的 File 上取，资源管理器、Everything、访达走的是同一条。
      */
     importAudio: (input: unknown) => invoke('tracks:import-audio', input),
+    /** 单曲音质策略：null = 跟随全局，'all' / 'highest' = 这一首自己说了算 */
+    setAudioPolicy: (trackId: string, policy: string | null) =>
+      invoke('tracks:setAudioPolicy', trackId, policy),
     pathForFile: (file: File) => {
       try {
         return webUtils.getPathForFile(file);
@@ -240,6 +269,11 @@ const api = {
     setPath: (trackId: string, filePath: string) => invoke('audio:setPath', trackId, filePath),
     /** 某一条音频文件里写的元数据（bext / iXML / ID3 / Vorbis comment），只读。recId 省略 = 主录音 */
     tags: (trackId: string, recId?: string | null) => invoke('audio:tags', trackId, recId ?? null),
+    /** 库里「同目录同名」却还是两条独立作品的组（监控页的「同名不同格式」区） */
+    pairs: () => invoke('audio:pairs'),
+    /** 把 drop 那条并进 keep：它的录音变成 keep 的音质文件，空作品被软删 */
+    mergePair: (keepTrackId: string, dropTrackId: string) =>
+      invoke('audio:merge-pair', keepTrackId, dropTrackId),
   },
   /**
    * 波形缓存（磁盘层）：键是「路径 + 字节数 + 修改时间」，值是一段二进制峰值金字塔。
@@ -252,6 +286,21 @@ const api = {
     prune: (limitBytes: number) => invoke('wave:prune', limitBytes),
     stats: () => invoke('wave:stats'),
     clear: () => invoke('wave:clear'),
+  },
+  /**
+   * 磁盘上的可清理物（选项 → 文件）。
+   *
+   * `cache` 是 Chromium 的渲染缓存（HTTP 缓存 + Code Cache），`logs` 是运行日志，
+   * `db` 是 SQLite 索引。三者的共同点是「删了不会丢作品」，区别是代价：
+   * 缓存删了下次重编译（一次性慢），日志删了少一条排障线索，数据库删了要全量重建。
+   */
+  storage: {
+    cacheStats: () => invoke('storage:cache-stats'),
+    cacheClear: () => invoke('storage:cache-clear'),
+    logsStats: () => invoke('storage:logs-stats'),
+    logsClear: () => invoke('storage:logs-clear'),
+    dbStats: () => invoke('storage:db-stats'),
+    dbRebuild: () => invoke('storage:db-rebuild'),
   },
   /**
    * 录音制品：同一部作品的不同录音版本。

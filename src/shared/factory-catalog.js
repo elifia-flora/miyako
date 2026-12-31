@@ -4,6 +4,9 @@
  */
 export const FACTORY_GROUPS = [
   { id: 'look', label: 'prefs.tabLook' },
+  /* 2026-12-12：波形峰值缓存的 waveMb 从「播放」搬到「文件」——
+     这份分组表必须跟着改，否则工厂默认值面板按 group 过滤时会把这一项整个漏掉 */
+  { id: 'file', label: 'prefs.tabFile' },
   { id: 'search', label: 'prefs.tabSearch' },
   { id: 'edit', label: 'prefs.tabEdit' },
   { id: 'play', label: 'prefs.tabPlay' },
@@ -64,7 +67,7 @@ export const FACTORY_FIELDS = [
   { id: 'step.scrubFrames', group: 'edit', label: 'prefs.factoryScrubFrames' },
   { id: 'step.scrubPriority', group: 'edit', label: 'prefs.scrubPriority' },
   { id: 'versionClick', group: 'play', label: 'prefs.versionClick' },
-  { id: 'waveMb', group: 'play', label: 'prefs.waveCache' },
+  { id: 'waveMb', group: 'file', label: 'prefs.waveCache' },
   { id: 'lyricsAuto', group: 'play', label: 'prefs.lyricsAuto' },
   { id: 'desktopEnable', group: 'play', label: 'prefs.desktopEnable' },
   { id: 'desktop.size', group: 'play', parts: ['prefs.desktopLyrics', 'prefs.desktopSize'] },

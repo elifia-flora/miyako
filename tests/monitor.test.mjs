@@ -10,6 +10,8 @@ import {
   StabilityTracker,
   clampIntervalMin,
   deriveStatus,
+  mediaClass,
+  stabilityPlan,
   dirIdFor,
   dupKeyFor,
   findDirByPath,
@@ -301,4 +303,46 @@ test('状态配色：绿 / 橙 / 红三档，认不出来按橙', () => {
   assert.equal(statusTone('whatever'), 'warn');
   assert.equal(normalizeStatus('whatever'), MONITOR_STATUS.WAITING);
   assert.equal(normalizeStatus(MONITOR_STATUS.PAUSED), MONITOR_STATUS.PAUSED);
+});
+
+test('采样计划：小文件快采、大文件慢采，判据仍是三次一致', () => {
+  const small = stabilityPlan({ sizeBytes: 2 * 1024 * 1024 });
+  const big = stabilityPlan({ sizeBytes: 80 * 1024 * 1024 });
+  assert.equal(small.samples, 3);
+  assert.equal(big.samples, 3);
+  // 2MB 的 mp3 在 SSD 上读完是毫秒级，再等 300ms 纯属浪费
+  assert.ok(small.intervalMs < big.intervalMs);
+  assert.equal(small.intervalMs, 120);
+  assert.equal(big.intervalMs, 300);
+  // 超时按体积放大，但有下限，不能小到把正常复制判死
+  assert.ok(big.timeoutMs > small.timeoutMs);
+  assert.equal(small.timeoutMs, 15_000);
+});
+
+test('采样计划：慢盘整体放宽，但不会无限放大', () => {
+  const hdd = stabilityPlan({ sizeBytes: 2 * 1024 * 1024, slowMedia: true });
+  const ssd = stabilityPlan({ sizeBytes: 2 * 1024 * 1024 });
+  assert.ok(hdd.intervalMs > ssd.intervalMs);
+  // 上限 400ms：再宽就等于「靠固定延迟猜」，与 RULES §43 冲突
+  const huge = stabilityPlan({ sizeBytes: 400 * 1024 * 1024, slowMedia: true });
+  assert.ok(huge.intervalMs <= 400);
+  assert.ok(huge.timeoutMs <= 120_000);
+});
+
+test('采样计划：坏输入按「最小文件」处理，不抛异常', () => {
+  for (const v of [undefined, null, {}, { sizeBytes: -5 }, { sizeBytes: 'abc' }]) {
+    const plan = stabilityPlan(v);
+    assert.equal(plan.samples, 3);
+    assert.ok(plan.intervalMs > 0 && plan.intervalMs <= 400);
+    assert.ok(plan.timeoutMs >= 15_000);
+  }
+});
+
+test('盘速分档：只有实测吞吐说话，未知一律当正常', () => {
+  assert.equal(mediaClass(0), 'unknown');
+  assert.equal(mediaClass(undefined), 'unknown');
+  assert.equal(mediaClass(NaN), 'unknown');
+  assert.equal(mediaClass(50 * 1024 * 1024), 'slow');
+  assert.equal(mediaClass(150 * 1024 * 1024), 'normal');
+  assert.equal(mediaClass(400 * 1024 * 1024), 'fast');
 });

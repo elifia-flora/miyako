@@ -8,6 +8,27 @@ import { hashFile } from './filehash';
 
 /** 只查库、不碰文件的函数只需要 db：分析 / 曲目模块手上只有 `{ db }` */
 type DbCtx = Pick<Ctx, 'db'>;
+
+/**
+ * 录音层变了之后「谁要跟着写回 JSON」。
+ *
+ * 录音层是 `data/tracks/*.json` 里 `recordings` 的来源（schema v4），
+ * 漏一次同步就等于「界面上改了、JSON 里没改」，下次重建又回到旧清单 ——
+ * 和 `track.file_path` 那类坑一样，不报错但会丢。所以由主进程注入，不在这里 import。
+ */
+let changeHook: ((trackId: string) => void) | null = null;
+export function setRecordingChangeHook(fn: ((trackId: string) => void) | null) {
+  changeHook = fn;
+}
+function notifyChanged(trackId: string) {
+  if (!trackId || !changeHook) return;
+  try {
+    changeHook(trackId);
+  } catch (err) {
+    // 写文件失败不许把一次正常的录音编辑回滚（同 trackjson 的约定）
+    console.warn('[recording] 同步 JSON 失败：', err);
+  }
+}
 import { newId as makeId } from '../db/ids';
 
 /**
@@ -554,6 +575,8 @@ function normalizeOrder(ctx: Ctx, trackId: string) {
     ctx.db.prepare(`UPDATE recording SET is_default = 1 WHERE id = ?`).run(pick.id);
   })();
   syncTrackFromRecording(ctx, trackId, pick.id);
+  // 顺序 / 默认 / 主文件都定下来了，此刻写回 JSON 才是完整的一份
+  notifyChanged(trackId);
 }
 
 /**
@@ -774,10 +797,13 @@ export function setRecordingOffset(
     ctx.db
       .prepare(`UPDATE recording SET audio_offset_ms = ?, updated_at = ? WHERE id = ?`)
       .run(v, now, rootId);
+    // 偏移逐版本存在 JSON 里（schema v4）：改完要写回，否则重建时又回到旧值
+    notifyChanged(trackId);
     return v;
   }
   ctx.db
     .prepare(`UPDATE analysis SET audio_offset_ms = ?, updated_at = ? WHERE track_id = ? AND deleted_at IS NULL`)
     .run(v, now, trackId);
+  notifyChanged(trackId);
   return v;
 }

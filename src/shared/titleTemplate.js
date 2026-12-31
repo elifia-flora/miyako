@@ -1,9 +1,15 @@
 /**
  * 标题 / 乐章名的模板（纯函数，主进程、渲染层、node --test 共用）。
  *
- * 语法沿用 Sibelius 的写法：`%变量名}`。`%` 是起点、`}` 是终点 ——
- * 变量名里可以带空格（`%Number of the form}`），比 `{变量}` 更适合曲名这种
- * 中英混排、前后本来就可能有百分号的自由文本。
+ * 语法：`%{变量名}`（2026-12-13 起）。变量名里可以带空格（`%{Number of the form}`）——
+ * 曲名是中英混排的自由文本，名字带空格比 `{变量}` 更好读，也不会和正文的花括号撞。
+ *
+ * 为什么从 `%变量名}` 改过来：旧写法只靠一个 `}` 收尾，少写一个 `{`（或干脆漏掉 `{`）
+ * 都会被静默当成「名字叫 xx」的变量，既不报错也不生效 —— 补全也只有一侧括号可依。
+ * 新写法开闭成对，视觉上也是平衡的。
+ *
+ * **旧写法仍然能读**（`%Composer}`）：用户自定义预设里存的就是它，不能因为换语法
+ * 让已有模板集体失效。规则是「两种都认，只写新格式」。
  *
  * 取值规则：
  *   - 有值 → 原样替换；
@@ -19,6 +25,16 @@ function normVarName(raw) {
     .replace(/[_\-\s]+/g, ' ')
     .trim();
 }
+
+/**
+ * 变量片段的正则。两种写法都认，**新格式的分支必须在前** ——
+ * 否则 `%{Composer}` 会被旧分支当成名字叫 `{Composer` 的变量，查不到 key，
+ * 于是原样留在标题里（看起来像「模板没生效」）。
+ *
+ * 用字符串而不是直接给正则字面量：`templateHasVars` / `templateSegments` /
+ * `expandTitleTemplate` 各有各的 lastIndex，共享一个 /g 实例会互相踩。
+ */
+const VAR_SRC = '%\\{([^%}\\n]+)\\}|%([^%}\\n]+)\\}';
 
 const VAR_KEYS = new Map([
   ['composer', 'composer'],
@@ -67,12 +83,12 @@ export function templateVarKey(raw) {
 export function templateSegments(text) {
   const s = String(text ?? '');
   const out = [];
-  const re = /%([^%}\n]+)}/g;
+  const re = new RegExp(VAR_SRC, 'g');
   let last = 0;
   let m;
   while ((m = re.exec(s))) {
     if (m.index > last) out.push({ text: s.slice(last, m.index), variable: false, key: null });
-    out.push({ text: m[0], variable: true, key: templateVarKey(m[1]) });
+    out.push({ text: m[0], variable: true, key: templateVarKey(m[1] ?? m[2]) });
     last = m.index + m[0].length;
   }
   if (last < s.length) out.push({ text: s.slice(last), variable: false, key: null });
@@ -80,7 +96,7 @@ export function templateSegments(text) {
 }
 
 export function templateHasVars(text) {
-  return /%([^%}\n]+)}/.test(String(text ?? ''));
+  return new RegExp(VAR_SRC).test(String(text ?? ''));
 }
 
 /**
@@ -110,8 +126,8 @@ export function expandTitleTemplate(text, data = {}, opts = {}) {
   const src = String(text ?? '');
   let touched = false;
   let hadValue = false;
-  const out = src.replace(/%([^%}\n]+)}/g, (whole, raw) => {
-    const key = templateVarKey(raw);
+  const out = src.replace(new RegExp(VAR_SRC, 'g'), (whole, braced, bare) => {
+    const key = templateVarKey(braced ?? bare);
     if (!key) return whole;
     touched = true;
     const v = data?.[key];

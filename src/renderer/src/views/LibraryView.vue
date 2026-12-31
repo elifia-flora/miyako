@@ -175,7 +175,7 @@ function scoreTerms(query: string): any[] {
   return scored.sort((a, b) => a.score - b.score || a.order - b.order).map((x) => x.term);
 }
 
-/** 光标处的模板变量候选（`c` / `%c` / `Cp` → `%Composer}`）；`n` 是还能放几条 */
+/** 光标处的模板变量候选（`c` / `%c` / `Cp` → `%{Composer}`）；`n` 是还能放几条 */
 function variableSugs(n: number): Sug[] {
   if (n <= 0) return [];
   return suggestVariables(draft.value, draftCaret.value, n).map((item) => ({ kind: 'var' as const, item }));
@@ -461,6 +461,21 @@ function recSource(r: any): 'local' | 'link' | 'none' {
   if (r.link) return 'link';
   return 'none';
 }
+/**
+ * 音质格式徽标：`FLAC` / `MP3` / `WAV`…
+ *
+ * 只写格式、不写码率 —— 列表拿到的录音摘要里没有位深和文件大小，硬凑一个
+ * 「FLAC 16/44.1」会有猜的成分。无损/有损这一点由格式本身决定，已经够辨认了。
+ */
+function recFmt(r: any): string {
+  return String(r?.format ?? '').toUpperCase();
+}
+/** 无损编码：徽标用强调色，有损用暗色（一眼看出「这首我有无损」） */
+function recLossless(r: any): boolean {
+  const f = String(r?.format ?? '').toLowerCase();
+  return ['flac', 'wav', 'aiff', 'aif', 'alac', 'ape', 'dsf', 'dff', 'wv'].includes(f);
+}
+
 function recSourceText(r: any): string {
   const k = recSource(r);
   if (k === 'local') return t('rec.sourceLocal');
@@ -736,6 +751,7 @@ function onEditKey(ev: KeyboardEvent) {
           <span class="c-rec">
             <span class="rec-dot" :class="{ on: d.rec.isDefault }" />
             <span class="rec-title">{{ recName(d.rec) }}</span>
+            <span v-if="recFmt(d.rec)" class="rec-fmt" :class="{ ll: recLossless(d.rec) }">{{ recFmt(d.rec) }}</span>
             <span class="rec-meta">{{ recMeta(d.rec) }}</span>
           </span>
           <span class="rec-src" :class="recSource(d.rec)">{{ recSourceText(d.rec) }}</span>
@@ -929,6 +945,22 @@ function onEditKey(ev: KeyboardEvent) {
    不套表格栅格：子行是树的一层，跟着曲名走，缩进 + 连接线比「对齐到列」更像从属关系。
    缩进 40px ≈ 曲名文字的起点（14 内边距 + 18 ♪ 列 + 10 间隙 + 13 箭头 + 7 间隙），
    子行内容再靠自身 12px 的 ♪ 列 + 10 间隙接到 62px，和曲名严格对齐。 */
+/* 音质格式徽标：无损亮、有损暗。字号比正文小一档，不跟录音名争注意力 */
+.rec-fmt {
+  flex: none;
+  padding: 0 4px;
+  font-size: calc(9px * var(--pf, 1));
+  line-height: 14px;
+  letter-spacing: 0.02em;
+  color: var(--text-dim);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+.rec-fmt.ll {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 .row.rec-row {
   display: flex;
   align-items: center;

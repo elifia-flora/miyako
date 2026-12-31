@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "uuid": "trk-1d1ss57",
   "parentId": null,
   "title": {
@@ -22,6 +22,7 @@
   },
   "period": "contemporary",
   "genre": "OST",
+  "progress": null,
   "compositionType": null,
   "form": null,
   "album": null,
@@ -149,6 +150,70 @@
       }
     ]
   },
+  "recordings": [
+    {
+      "id": "rec-cxlk4cpe8049",
+      "isDefault": true,
+      "seqOrder": 0,
+      "audioOffsetMs": -1630,
+      "file": {
+        "kind": "abs",
+        "path": "C:/Users/Administrator/Music/王者荣耀 _ 曾怡 - 神鹿谣.flac"
+      },
+      "media": {
+        "durationMs": 186000,
+        "format": "flac",
+        "sampleRate": 44100,
+        "channels": 2,
+        "bits": 16
+      }
+    },
+    {
+      "id": "rec-bind-神鹿谣-ringtoneacceptmp3",
+      "label": "铃声素材 · 接听",
+      "seqOrder": 1,
+      "audioOffsetMs": -1630,
+      "file": {
+        "kind": "abs",
+        "path": "C:/Users/Administrator/WorkBuddy/dev/music-atlas/assets/ringtone-accept.mp3"
+      },
+      "media": {
+        "durationMs": 768,
+        "format": "mp3",
+        "sampleRate": 11025,
+        "channels": 1,
+        "bits": 0
+      }
+    },
+    {
+      "id": "rec-bind-神鹿谣-ringtonecallermp3",
+      "label": "铃声素材 · 拨出",
+      "seqOrder": 2,
+      "audioOffsetMs": 33,
+      "file": {
+        "kind": "abs",
+        "path": "C:/Users/Administrator/WorkBuddy/dev/music-atlas/assets/ringtone-caller.mp3"
+      },
+      "media": {
+        "durationMs": 6567,
+        "format": "mp3",
+        "sampleRate": 11025,
+        "channels": 2,
+        "bits": 0
+      }
+    },
+    {
+      "id": "rec-mwhiwfnc-10ntvr8ccl",
+      "link": "https://music.163.com/song?id=1447751218",
+      "seqOrder": 3,
+      "media": {
+        "durationMs": 0,
+        "sampleRate": 0,
+        "channels": 0,
+        "bits": 0
+      }
+    }
+  ],
   "events": [],
   "extra": {}
 }

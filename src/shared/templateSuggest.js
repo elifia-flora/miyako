@@ -6,13 +6,20 @@
  * 不自动改字、不拦截正常回车（没选中任何候选项时，Enter 还是换行 / 提交）。
  *
  * 触发条件（缺一不可）：
- *   1. 光标前最后一个 `%` 之后还没写 `}`（`%c`、`%Num`、只有一个 `%`）；
+ *   1. 光标前最后一个 `%` 之后还没写 `}`（`%`、`%{C`、`%{Com`，或老习惯的 `%Com`）；
  *   2. 没有 `%` 时，光标前是**一串连续字母 / 汉字**（`c`、`Cp`、`作`）——
- *      用户明确要求「打 c 或 %c 或 Cp 都能出 %Composer}」。
+ *      用户明确要求「打 c 或 %c 或 Cp 都能出 %{Composer}」。
+ *
+ * 采纳后**一律写新语法 `%{Name}`**（2026-12-13 起）：开闭括号成对，少写一个 `{`
+ * 不会变成「名字叫 `{Composer` 的坏变量」。旧写法仍能解析（见 titleTemplate.js），
+ * 但补全不再产出它。
+ *
+ * 草稿长度封顶 `MAX_DRAFT`：这不是安全需要（匹配是 startsWith / 子序列，
+ * 没有正则回溯、不联网），只是别让「`%` 后面跟了一整句中文」把 8 条候选全弹出来。
  *
  * 匹配口径（分数越小越靠前）：
  *   0 完全相等 / 1 前缀 / 2 词首缩写（`notf` → Number of the form）/ 3 子序列（`Cp` → Composer）。
- * 名字、中文名、英文名、日文名都参与匹配 —— 用中文界面的人打「作」也该能想到 `%Composer}`。
+ * 名字、中文名、英文名、日文名都参与匹配 —— 用中文界面的人打「作」也该能想到 `%{Composer}`。
  */
 import { TEMPLATE_VARIABLES } from './titleTemplate.js';
 
@@ -49,6 +56,9 @@ function isSubsequence(q, name) {
  * `end` 是光标位置；`percent` 表示这次要不要补上 `%`（用户已经打了 `%` 就不用）。
  * 没有可补的词时返回 null。
  */
+/** 草稿最长多少个字符还继续给候选（`%` 之后的部分，不含 `%` 与 `{`） */
+const MAX_DRAFT = 64;
+
 export function caretToken(text, caret) {
   const s = String(text ?? '');
   const end = Math.min(s.length, Math.max(0, Number.isFinite(caret) ? caret : s.length));
@@ -66,7 +76,10 @@ export function caretToken(text, caret) {
     const tail = before.slice(pct + 1);
     // `%` 后面还没写 `}`、也没再出现 `%`：这段就是变量名的草稿
     if (!/[%}]/.test(tail)) {
-      return { start: pct, end, query: tail, percent: true };
+      // `%{Com`：开括号已经在草稿里；`%Com`：老习惯没打括号。两种都接受，写法内部统一。
+      const query = tail.startsWith('{') ? tail.slice(1) : tail;
+      if (query.length > MAX_DRAFT) return null;
+      return { start: pct, end, query, percent: true };
     }
   }
 
@@ -94,7 +107,7 @@ function scoreOf(varDef, q) {
  * 光标处能给的变量候选。
  *
  * 打开状态（只打了个 `%`）给全部；否则按匹配分排序，最多 `limit` 条。
- * `insert` 是采纳后要写进去的整段（`%Composer}`），由调用方负责替换 `[start, end)`。
+ * `insert` 是采纳后要写进去的整段（`%{Composer}`），由调用方负责替换 `[start, end)`。
  */
 export function suggestVariables(text, caret, limit = 6) {
   const tok = caretToken(text, caret);
@@ -107,10 +120,10 @@ export function suggestVariables(text, caret, limit = 6) {
     out.push({
       kind: 'variable',
       key: v.key,
-      // 列表里写 `%Composer}`，副标题写中文名，和选项里的变量图例一致
-      label: `%${v.name}}`,
+      // 列表里写 `%{Composer}`，副标题写中文名，和选项里的变量图例一致
+      label: `%{${v.name}}`,
       desc: v.zh,
-      insert: `%${v.name}}`,
+      insert: `%{${v.name}}`,
       score,
       order,
     });

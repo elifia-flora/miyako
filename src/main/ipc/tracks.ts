@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Marker, MarkerKind, MovementRow, RecordingSummary, TrackDetail, TrackPatch, TrackQuery, TrackRow } from '../../shared/types';
+import type { Marker, MarkerKind, MovementRow, RecordingSummary, TrackDetail, TrackPatch, TrackQuery, TrackRow, WorkOption } from '../../shared/types';
 import { formatMs } from '../../shared/barbeat.js';
 import { expandQuery, splitTerms, TIMELINE_NOTE_LANE_SQL } from '../../shared/search.js';
 import { searchTermTables } from '../vocab/terms';
@@ -64,8 +64,9 @@ function parseNameList(v: unknown): string[] {
 }
 
 const BASE_SELECT = `
-  SELECT t.id, t.parent_id, t.title, t.title_lang, t.composer, t.performer, t.album, t.album_track_no,
+  SELECT t.id, t.parent_id, t.movement_no, t.title, t.title_lang, t.composer, t.performer, t.album, t.album_track_no,
          t.genre, t.period, t.composition_type, t.duration_ms, t.file_path, t.extra, t.updated_at,
+         t.audio_policy,
          a.meter_num, a.meter_den, a.tempo_value, a.id AS analysis_id
     FROM track t
     LEFT JOIN analysis a ON a.track_id = t.id AND a.deleted_at IS NULL
@@ -87,13 +88,13 @@ function movementRowsOf(
   );
   const rows = db
     .prepare(
-      `SELECT t.id, t.parent_id, t.title, t.title_lang, t.genre, t.period, t.composition_type,
+      `SELECT t.id, t.parent_id, t.movement_no, t.title, t.title_lang, t.genre, t.period, t.composition_type,
               t.file_path, t.extra,
               a.meter_num, a.meter_den, a.tempo_value, a.id AS analysis_id
          FROM track t
          LEFT JOIN analysis a ON a.track_id = t.id AND a.deleted_at IS NULL
         WHERE t.parent_id IN (${parentIds.map(() => '?').join(',')}) AND t.deleted_at IS NULL
-        ORDER BY t.added_at, t.seq`
+        ORDER BY t.movement_no IS NULL, t.movement_no, t.added_at, t.seq`
     )
     .all(...parentIds) as any[];
   for (const m of rows) {
@@ -108,6 +109,7 @@ function movementRowsOf(
     list.push({
       id: m.id,
       parentId: m.parent_id ?? null,
+      movementNo: m.movement_no ?? null,
       title: m.title,
       titleLang: m.title_lang,
       aliases: Array.isArray(mex?.aliases) ? mex.aliases : [],
@@ -363,6 +365,7 @@ export function listTracks({ db, dataDir }: ListCtx, q: TrackQuery = {}): TrackR
       performer: r.performer,
       album: r.album,
       albumTrackNo: r.album_track_no ?? null,
+      movementNo: r.movement_no ?? null,
       genre: r.genre,
       period: r.period,
       compositionType: r.composition_type ?? null,
@@ -378,12 +381,54 @@ export function listTracks({ db, dataDir }: ListCtx, q: TrackQuery = {}): TrackR
       tagCount: (countTags.get(r.id) as any).c,
       keys,
       progress: typeof extra?.progress === 'string' && extra.progress ? extra.progress : null,
+      audioPolicy: r.audio_policy === 'all' || r.audio_policy === 'highest' ? r.audio_policy : null,
       hasAudio: hasPlayableAudio(dataDir, r.title, r.file_path),
       neteaseUrl: netease,
       recordingVersions: recByTrack.get(r.id) ?? [],
       movements: movByParent.get(r.id) ?? [],
       updatedAt: r.updated_at,
     } satisfies TrackRow;
+  });
+}
+
+/**
+ * 「所属作品」字段的候选：所有顶层作品 / 独立曲目（parent_id IS NULL）。
+ * 乐章自己不能当母作品；数据层只允许一层，所以候选里也不该出现它们。
+ * 只取标题模板展开要用的字段，避免把整张曲目行（录音、标签统计）都拖进来。
+ */
+export function listWorkOptions({ db }: ListCtx): WorkOption[] {
+  const rows = db
+    .prepare(
+      `SELECT t.id, t.title, t.title_lang, t.composer, t.composition_type, t.extra,
+              (SELECT am.key_name
+                 FROM analysis a
+                 JOIN analysis_marker am ON am.analysis_id = a.id
+                WHERE a.track_id = t.id AND a.deleted_at IS NULL AND am.kind = 'key'
+                ORDER BY am.tick LIMIT 1) AS first_key
+         FROM track t
+        WHERE t.deleted_at IS NULL AND t.parent_id IS NULL
+        ORDER BY t.added_at, t.seq`
+    )
+    .all() as any[];
+  return rows.map((r) => {
+    let extra: any = {};
+    try {
+      extra = r.extra ? JSON.parse(r.extra) : {};
+    } catch {
+      extra = {};
+    }
+    return {
+      id: r.id,
+      title: r.title,
+      titleLang: r.title_lang ?? null,
+      composer: r.composer ?? null,
+      compositionType: r.composition_type ?? null,
+      formNumber: extra?.formNumber ?? null,
+      opusNumber: extra?.opusNumber ?? null,
+      subType: extra?.subType ?? extra?.subForm ?? null,
+      tempoTerm: extra?.tempoTerm ?? null,
+      keys: r.first_key ? [r.first_key] : [],
+    };
   });
 }
 
@@ -433,6 +478,7 @@ export function getTrack({ db, dataDir }: ListCtx, id: string): TrackDetail | nu
     performer: row.performer,
     album: row.album,
     albumTrackNo: row.album_track_no ?? null,
+    movementNo: row.movement_no ?? null,
     genre: row.genre,
     /** 体裁 / 曲式：词表 id。显示名由渲染层按 data/vocab 翻 */
     compositionType: row.composition_type ?? null,
@@ -456,6 +502,7 @@ export function getTrack({ db, dataDir }: ListCtx, id: string): TrackDetail | nu
       ? (db.prepare(`SELECT key_name FROM analysis_marker WHERE analysis_id=? AND kind='key' ORDER BY tick`).all(analysisRow.id) as any[]).map((k) => k.key_name)
       : [],
     progress: typeof extra.progress === 'string' && extra.progress ? extra.progress : null,
+    audioPolicy: row.audio_policy === 'all' || row.audio_policy === 'highest' ? row.audio_policy : null,
     hasAudio: hasPlayableAudio(dataDir, row.title, row.file_path),
     neteaseUrl: extra?.links?.netease ?? null,
     recordingVersions: recordings.map((r) => {
@@ -585,7 +632,16 @@ export function upsertTrack({ db }: ListCtx, patch: Record<string, unknown>): st
  */
 export function createTrack(
   { db }: ListCtx,
-  patch: { title?: string; parentId?: string } = {}
+  patch: {
+    title?: string;
+    parentId?: string;
+    /** 新乐章的序号；不传 / 非正数时自动接在已有乐章最大序号之后 */
+    movementNo?: number;
+    /** 手工或导入时传入的人名 / 专辑 / 作曲（导入不再从标签自动填） */
+    performer?: string;
+    album?: string;
+    composer?: string;
+  } = {}
 ): { id: string; analysisId: string; title: string } {
   const now = Date.now();
   /**
@@ -609,14 +665,37 @@ export function createTrack(
     patch.parentId &&
     (db.prepare(`SELECT parent_id FROM track WHERE id = ? AND deleted_at IS NULL`).get(patch.parentId) as any);
   const parentId = patch.parentId && parentRow && parentRow.parent_id == null ? patch.parentId : null;
+  let movementNo: number | null = null;
+  if (parentId) {
+    const given = Number(patch.movementNo);
+    movementNo =
+      Number.isFinite(given) && given > 0
+        ? Math.round(given)
+        : Number(
+            (db
+              .prepare(`SELECT COALESCE(MAX(movement_no), 0) + 1 AS n FROM track WHERE parent_id = ? AND deleted_at IS NULL`)
+              .get(parentId) as any)?.n
+          ) || 1;
+  }
+  /**
+   * 标签里的艺术家 / 专辑 / 作曲只做「建议值」，空串按 NULL 存。
+   * 不写进 `extra`：这几个是**可搜索**的结构化字段（`t.performer LIKE`），
+   * 塞进 JSON 就搜不到了 —— 而列表里又没有表演者列，搜索是唯一的入口。
+   */
+  const performer = String(patch.performer ?? '').trim() || null;
+  const album = String(patch.album ?? '').trim() || null;
+  const composer = String(patch.composer ?? '').trim() || null;
 
   db.transaction(() => {
     db.prepare(`
-      INSERT INTO track (id, parent_id, title, title_lang, title_sort, composer, performer, album, genre, period,
+      INSERT INTO track (id, parent_id, movement_no, title, title_lang, title_sort, composer, performer, album, genre, period,
                          duration_ms, file_path, file_hash, notes, extra, added_at, updated_at)
-      VALUES (@id, @parentId, @title, NULL, @titleSort, NULL, NULL, NULL, NULL, NULL,
+      VALUES (@id, @parentId, @movementNo, @title, NULL, @titleSort, @composer, @performer, @album, NULL, NULL,
               NULL, NULL, NULL, NULL, @extra, @now, @now)
-    `).run({ id, parentId, title, titleSort: title.toLowerCase(), extra: JSON.stringify({ source: 'manual', progress: 'raw' }), now });
+    `).run({
+      id, parentId, movementNo, title, titleSort: title.toLowerCase(), performer, album, composer,
+      extra: JSON.stringify({ source: 'manual', progress: 'raw' }), now,
+    });
 
     /**
      * 拍号 / 速度一律留空：新建 = 还没量过，不是「4/4 · 120」。
@@ -729,6 +808,32 @@ export function updateTrack({ db, dataDir }: ListCtx, id: string, patch: TrackPa
       const next = Number.isFinite(raw) && raw > 0 ? Math.round(raw) : null;
       if (next !== (row.album_track_no ?? null)) {
         db.prepare(`UPDATE track SET album_track_no = ?, updated_at = ? WHERE id = ?`).run(next, now, id);
+      }
+    }
+
+    /* ---- 所属作品：只允许挂到另一部顶层作品下（不能是自己 / 乐章 / 已有乐章的作品） ----
+     * 改挂不改乐章序号（用户口径：保留原序号），重号时列表再按添加顺序兜底。 */
+    if (p.parentId !== undefined && p.parentId !== null) {
+      const nextParent = String(p.parentId).trim();
+      if (nextParent && nextParent !== (row.parent_id ?? null)) {
+        const target = db
+          .prepare(`SELECT id, parent_id FROM track WHERE id = ? AND deleted_at IS NULL`)
+          .get(nextParent) as any;
+        const kids = db
+          .prepare(`SELECT COUNT(*) AS c FROM track WHERE parent_id = ? AND deleted_at IS NULL`)
+          .get(id) as any;
+        if (target && target.parent_id == null && nextParent !== id && !kids?.c) {
+          db.prepare(`UPDATE track SET parent_id = ?, updated_at = ? WHERE id = ?`).run(nextParent, now, id);
+        }
+      }
+    }
+
+    /* ---- 乐章序号：正整数，排序按它升序；空 / 非正数按「没写」处理 ---- */
+    if (p.movementNo !== undefined) {
+      const raw = p.movementNo === null || p.movementNo === undefined ? NaN : Number(p.movementNo);
+      const next = Number.isFinite(raw) && raw > 0 ? Math.round(raw) : null;
+      if (next !== (row.movement_no ?? null)) {
+        db.prepare(`UPDATE track SET movement_no = ?, updated_at = ? WHERE id = ?`).run(next, now, id);
       }
     }
 

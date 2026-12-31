@@ -12,12 +12,13 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AppConfig, AppConfigPatch, AppConfigSnapshot, LayoutPatch } from '../shared/types';
+import type { AppConfig, AppConfigPatch, AppConfigSnapshot, LayoutPatch, LibraryRoot } from '../shared/types';
 // 归一与深合并是纯函数，放在 shared 下：`node --test` 能直接测（主进程的 TS 不行）
 import { emptyLayout, mergeLayout, normalizeLayout } from '../shared/layout.js';
 import { defaultScrollbar, normalizeScrollbar } from '../shared/scrollbar.js';
 import { FACTORY_DEFAULTS } from '../shared/factory-defaults.js';
 import { foldCaseFor, normalizeMonitorConfig } from '../shared/monitor.js';
+import { normalizeLibraryRoots } from '../shared/recording-ref.js';
 export { normalizeLayout };
 
 const DEFAULTS: AppConfig = {
@@ -27,6 +28,9 @@ const DEFAULTS: AppConfig = {
   layout: emptyLayout(),
   scrollbar: defaultScrollbar(),
   monitor: { dirs: [] },
+  libraryRoots: [],
+  // 默认全存：同名不同格式都登记，最好的那份当主音质。想省心的自己去选项里切
+  audioImport: { policy: 'all' },
 };
 
 /**
@@ -53,6 +57,8 @@ export class ConfigStore {
     startup: { ...DEFAULTS.startup },
     scrollbar: { ...DEFAULTS.scrollbar },
     monitor: { dirs: [] },
+    libraryRoots: [],
+    audioImport: { policy: 'all' },
   };
   /** 原文件里本程序不认识的键：界面改选项时原样带回去，不悄悄删掉 */
   private raw: Record<string, any> = {};
@@ -73,6 +79,7 @@ export class ConfigStore {
       scrollbar: { ...this.config.scrollbar },
       // 表要连条目一起复制：外面拿到的是快照，改它不该改到内存里那份
       monitor: { dirs: this.config.monitor.dirs.map((d) => ({ ...d, ignoredDup: [...d.ignoredDup] })) },
+      audioImport: { ...this.config.audioImport },
     };
   }
 
@@ -106,6 +113,22 @@ export class ConfigStore {
      */
     if (plainObject(patch?.monitor) || Array.isArray((patch as any)?.monitor)) {
       this.config.monitor = { dirs: normalizeMonitorConfig(patch!.monitor, { foldCase: FOLD_CASE }).dirs };
+    }
+    /**
+     * 媒体路径根同样整段替换：少一个根就是用户要删它。归一器顺手丢掉
+     * 空 id / 空路径 / 重复路径的条目，免得 JSON 引用指向一个不存在的根。
+     */
+    if (Array.isArray((patch as any)?.libraryRoots)) {
+      this.config.libraryRoots = normalizeLibraryRoots((patch as any).libraryRoots, { foldCase: FOLD_CASE }).roots;
+    }
+    /**
+     * 音频导入策略：只认白名单两个值，其它一律当没写。
+     * 不做成「任意字符串」是故意的 —— 它决定要不要**不登记**用户的文件，
+     * 拼错一个字母就变成另一个行为，退回默认值至少是保守的那个。
+     */
+    if (plainObject((patch as any)?.audioImport)) {
+      const p = String((patch as any).audioImport.policy ?? '').toLowerCase();
+      if (p === 'all' || p === 'highest') this.config.audioImport = { policy: p };
     }
     if (!this.write()) {
       // 写盘失败就不装作成功：界面要能告诉用户「这次没存进去」
@@ -149,6 +172,10 @@ export class ConfigStore {
       if (monitor.dropped) {
         console.warn(`[config] monitor.dirs 有 ${monitor.dropped} 条不合法或路径重复，已忽略`);
       }
+      const roots = normalizeLibraryRoots(parsed.libraryRoots, { foldCase: FOLD_CASE });
+      if (roots.dropped) {
+        console.warn(`[config] libraryRoots 有 ${roots.dropped} 条不合法或重复，已忽略`);
+      }
       this.config = {
         version: 1,
         safeMode: bool(parsed.safeMode, DEFAULTS.safeMode),
@@ -159,6 +186,10 @@ export class ConfigStore {
         layout: normalizeLayout(parsed.layout),
         scrollbar: normalizeScrollbar(parsed.scrollbar),
         monitor: { dirs: monitor.dirs },
+        libraryRoots: roots.roots,
+        audioImport: {
+          policy: String((parsed.audioImport as any)?.policy ?? '').toLowerCase() === 'highest' ? 'highest' : 'all',
+        },
       };
       this.parseError = null;
     } catch (e: any) {
@@ -190,6 +221,8 @@ export class ConfigStore {
         scrollbar: { ...rawScrollbar, ...this.config.scrollbar },
         // 用户很可能在 config.json 里给 monitor 加了自己的字段：照旧保留，只覆盖 dirs
         monitor: { ...rawMonitor, dirs: this.config.monitor.dirs },
+        libraryRoots: this.config.libraryRoots,
+        audioImport: this.config.audioImport,
       };
       const tmp = `${this.file}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(out, null, 2) + '\n', 'utf8');

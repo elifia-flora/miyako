@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -23,11 +24,18 @@ import {
   purgeAllArchived,
   purgeArchived,
   syncMissingTrackJson,
+  syncMovementNoJson,
   trackIdOfAnalysis,
   trackIdOfEvent,
   trackIdOfRecording,
   writeTrackJson,
+  setLibraryRootsProvider,
 } from './import/trackjson';
+import { fileRefOf } from '../shared/recording-ref.js';
+import { mergePair, pendingPairs } from './ipc/audiomerge';
+import { foldsCase, rootCoveringDir, rootForDir, rootsWithMonitorDirs } from '../shared/roots.js';
+import { runRootsMigration } from './roots-migrate';
+import { monitorPathKey } from '../shared/monitor.js';
 import * as tracks from './ipc/tracks';
 import * as tagsIpc from './ipc/tags';
 import * as vocabIpc from './ipc/vocab';
@@ -45,6 +53,7 @@ import { FACTORY_DEFAULTS } from '../shared/factory-defaults.js';
 import * as audioIpc from './ipc/audio';
 import { AUDIO_EXT } from './ipc/audio';
 import * as waveIpc from './ipc/wave';
+import * as storageIpc from './ipc/storage';
 import * as searchIpc from './ipc/search';
 import * as neteaseIpc from './ipc/netease';
 import * as mediaIpc from './ipc/media';
@@ -195,6 +204,8 @@ let wsStore: WorkspaceStore | null = null;
  * 退出时必须 dispose（`before-quit` 里调），否则句柄拖住进程。
  */
 let monitorService: MonitorService | null = null;
+/** 重建数据库期间不许并发：第二次点击只会看到 busy，不会两个流程同时删文件 */
+let dbRebuilding = false;
 let gridWin: BrowserWindow | null = null;
 /**
  * 独立时间线窗口里那条泳道侧栏的宽度与开合。
@@ -393,8 +404,76 @@ function buildMeta(): AppMeta {
   };
 }
 
+/** `dataDir` 在 boot() 里赋值；这两个函数只在 boot 之后被调用 */
+let dataDirForRoots = '';
+
+/**
+ * 监控目录 → 媒体路径根（静默）。返回这次新增了几个，0 表示不用写配置。
+ *
+ * 三处会调用它：boot（每次启动兜一次，幂等）、`monitor:add`（刚加的目录立刻成根）、
+ * 以及将来的迁移。判据全在 `roots.ts`，这里只负责读写配置。
+ */
+function syncRootsFromMonitor(): number {
+  if (!configStore) return 0;
+  try {
+    const cfg = configStore.snapshot();
+    const dirs = (cfg.monitor?.dirs ?? [])
+      .map((d) => d?.path)
+      .filter((p): p is string => typeof p === 'string' && !!p.trim());
+    if (!dirs.length) return 0;
+    const next = rootsWithMonitorDirs(dirs, {
+      dataDir: dataDirForRoots,
+      roots: cfg.libraryRoots ?? [],
+      foldCase: foldsCase(),
+    });
+    if (!next) return 0;
+    configStore.update({ libraryRoots: next });
+    return next.length - (cfg.libraryRoots?.length ?? 0);
+  } catch (err) {
+    // 写不了配置不该拦启动：这次不建根，引用仍是 abs，功能照常
+    console.warn('[roots] 同步监控目录失败：', err);
+    return 0;
+  }
+}
+
+/**
+ * 监控快照 → 给每个目录标上「它被哪个根覆盖」。
+ *
+ * 界面靠这个画 `媒体路径根` / `根已失效` 徽标。放在主进程算而不是渲染层：
+ * 渲染层拿不到 `libraryRoots`，也不该为一次判断去读配置。
+ */
+function withMonitorRoots<T extends { dirs?: any[] }>(snap: T): T {
+  const roots = configStore?.snapshot().libraryRoots ?? [];
+  const dirs = (snap.dirs ?? []).map((d: any) => {
+    const root = rootCoveringDir(String(d?.path ?? ''), roots, foldsCase());
+    return {
+      ...d,
+      root: root
+        ? { id: root.id, path: root.path, exists: fs.existsSync(root.path) }
+        : null,
+    };
+  });
+  return { ...snap, dirs } as T;
+}
+
 function boot() {
   dataDir = resolveDataDir();
+  dataDirForRoots = dataDir;
+  /**
+   * 配置要在 seed 之前读：seed 从 JSON 重建录音层时要拿 `libraryRoots` 解析相对引用，
+   * 晚一步就会把「根 + 相对路径」当成指不到，八个版本全变缺失。
+   * registerIpc 里那句 `new ConfigStore(...)` 会复用这一份，不会读两遍。
+   */
+  if (!configStore) configStore = new ConfigStore(app.getPath('userData'));
+  setLibraryRootsProvider(() => configStore?.snapshot().libraryRoots ?? []);
+  /**
+   * 监控目录 = 用户声明的「音乐在哪」，天然就是媒体路径根（2026-12-08）。
+   * 静默建根：不给开关、不弹窗 —— 一个目录当根没有坏处，而「忘了勾」的代价是
+   * 半年后换机器发现整库路径全废。必须在 seed 之前跑：seed 从 JSON 重建录音层时
+   * 要用根解析相对引用。
+   */
+  const addedRoots = syncRootsFromMonitor();
+  if (addedRoots) console.log(`[roots] 监控目录补成媒体路径根：${addedRoots} 个`);
   // 素材目录（歌词 .lrc 与示例封面）：开发时就在仓库根，打包后跟着资源走
   assetsDir = path.join(app.getAppPath(), 'assets');
   handle = openDb();
@@ -404,7 +483,15 @@ function boot() {
   console.log(`[vocab] ${sync.tags} 标签 / ${sync.edges} 边 / ${sync.aliases} 别名`);
 
   const seeded = seedFromTracks(handle.db, dataDir, vocab);
-  if (seeded.imported.length) console.log(`[seed] 导入 ${seeded.imported.join(', ')}`);
+  /**
+   * 首次导入 1 万份档案时，把文件名全部 join 成一行会写出 12 万字符的日志
+   * （实测 124KB 单行），刷屏还没人看。只报数量 + 前几个，细节要查就去库里看。
+   */
+  if (seeded.imported.length) {
+    const head = seeded.imported.slice(0, 8).join(', ');
+    const more = seeded.imported.length > 8 ? ` …等 ${seeded.imported.length} 份` : '';
+    console.log(`[seed] 导入 ${seeded.imported.length} 份：${head}${more}`);
+  }
   if (seeded.skipped.length) console.log(`[seed] 已存在跳过 ${seeded.skipped.length} 首`);
   // 同名老档案撞车：后来那份换了新 id 并写回文件。这条日志很重要 ——
   // 撞车本身没有任何界面提示，只在「库里多出一首同名曲目」时才看得见。
@@ -434,6 +521,8 @@ function boot() {
   try {
     const filled = syncMissingTrackJson({ db: handle.db, dataDir });
     if (filled.length) console.log(`[json] 补齐 ${filled.length} 份曲目 JSON：${filled.join(' / ')}`);
+    const moved = syncMovementNoJson({ db: handle.db, dataDir });
+    if (moved.length) console.log(`[json] 补写乐章序号 ${moved.length} 份：${moved.join(' / ')}`);
   } catch (err) {
     console.error('[json] 启动补齐失败：', err);
   }
@@ -1304,7 +1393,7 @@ function registerIpc() {
    * 启动配置：外置 JSON，位置与 workspaces.json 同一层。
    * 文件不存在会立刻生成默认值 —— 用户不打开选项也能直接手改。
    */
-  configStore = new ConfigStore(app.getPath('userData'));
+  if (!configStore) configStore = new ConfigStore(app.getPath('userData'));
   const cfg0 = configStore.snapshot();
   console.log(`[config] ${cfg0.path}${cfg0.fresh ? '（已生成默认配置）' : ''}`);
   if (cfg0.safeMode) console.log('[config] 安全模式：跳过插件加载与自动子窗口');
@@ -1340,6 +1429,133 @@ function registerIpc() {
     syncTrackJson(analysisId ? trackIdOfAnalysis(handle.db, analysisId) : null);
 
   /**
+   * 录音层的每个写入口都经 `normalizeOrder()` / `setRecordingOffset()` 通知这里，
+   * 保证「界面改完 → JSON 里马上有」。漏了不会报错，但下次重建就回到旧清单。
+   */
+  recordingIpc.setRecordingChangeHook(syncTrackJson);
+
+  /**
+   * 绑上音频时，自动为它所在的目录建一个媒体路径根。
+   *
+   * 判据统一在 `main/roots.ts`：手动绑定、监控目录、一次性迁移三处必须同一套，
+   * 否则会造出重复根，或“父根已覆盖又加子根”（同一批文件两个相对基准，
+   * 重建时谁赢看遍历顺序）。
+   *
+   * 只对**手动绑定**生效；seed 批量导入不建根 —— 上万份档案会瞬间把 config 撑满。
+   */
+  const autoRootFor = (filePath: string | null | undefined): boolean => {
+    if (!filePath) return false;
+    const cfg = configStore!.snapshot();
+    const roots = cfg.libraryRoots ?? [];
+    const add = rootForDir(path.dirname(String(filePath)), {
+      dataDir,
+      roots,
+      foldCase: foldsCase(),
+    });
+    if (!add) return false;
+    try {
+      configStore!.update({ libraryRoots: [...roots, add] });
+      return true;
+    } catch (err) {
+      // 配置写不进去（磁盘/权限）：退回绝对路径，不该让一次绑定失败
+      console.warn('[roots] 自动添加媒体路径根失败：', err);
+      return false;
+    }
+  };
+
+  /**
+   * schema v4：迁移 + 自愈。
+   *
+   * 首次（没有标记）把库里已有的录音清单写进各自 JSON —— 只处理「真有过录音」的作品，
+   * 全库 1 万首时逐份写会把首次启动拖成十几秒，没录音的作品本来也没有可写的清单。
+   *
+   * 之后每次启动只检查「标记写入之后被改过的 JSON」：旧版（0.99.6 不认识 schemaVersion，
+   * 写回固定 v3 且从库里重建）或用户手改降级过的那几份，只要库里有录音就补回 v4。
+   * 靠 mtime 当闸门：没被碰过的档案连读都不读，1 万首也不会拖慢启动。
+   */
+  const v4Marker = path.join(dataDir, '.json-v4');
+  const markerAt = fs.existsSync(v4Marker) ? fs.statSync(v4Marker).mtimeMs : 0;
+  const recTrackIds = new Set(
+    (
+      handle.db
+        .prepare(`SELECT DISTINCT track_id AS id FROM recording WHERE deleted_at IS NULL`)
+        .all() as { id: string }[]
+    ).map((r) => r.id)
+  );
+
+  if (!markerAt) {
+    for (const id of recTrackIds) syncTrackJson(id);
+    try {
+      fs.writeFileSync(v4Marker, JSON.stringify({ schemaVersion: 4, at: Date.now() }) + '\n');
+    } catch (err) {
+      // 写不了标记就下次再迁一次，不拦启动
+      console.warn('[json] 无法写入迁移标记：', err);
+    }
+    console.log(`[json] schema v4 迁移：${recTrackIds.size} 份档案写回录音清单`);
+  } else {
+    const tracksDir = path.join(dataDir, 'tracks');
+    let healed = 0;
+    if (fs.existsSync(tracksDir)) {
+      for (const file of fs.readdirSync(tracksDir)) {
+        if (!file.endsWith('.json')) continue;
+        const abs = path.join(tracksDir, file);
+        let st: fs.Stats;
+        try {
+          st = fs.statSync(abs);
+        } catch {
+          continue;
+        }
+        if (st.mtimeMs <= markerAt) continue; // 迁移之后没被碰过，不必读
+        let doc: any = null;
+        try {
+          doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+        } catch {
+          continue; // 坏 JSON 交给 seed 的告警，不在这里抢修
+        }
+        if (!doc || (Number(doc.schemaVersion) || 0) >= 4) continue;
+        if (typeof doc.uuid !== 'string' || !recTrackIds.has(doc.uuid)) continue;
+        syncTrackJson(doc.uuid);
+        healed += 1;
+      }
+    }
+    if (healed) console.log(`[json] 自愈：${healed} 份被降级的档案补回录音清单`);
+  }
+
+  /**
+   * 存量归拢：把历史上落下的 `abs` 引用补成媒体路径根（一次性，标记 `data/.roots-migrated`）。
+   *
+   * 0.99.6 及更早的导入只写绝对路径；用户升级后光靠「以后绑音频时自动建根」
+   * 救不了存量。这里以**库里实际存在的路径**为准，不只是 `monitor.dirs` ——
+   * 拖放、文件夹导入、手动绑的都是 `abs`，不给它们归拢，换机器一样全废。
+   *
+   * 放在 v4 迁移之后：先保证 JSON 是 v4 的形状，再按新根重写引用，
+   * 否则同一份档案会被写两遍（还都是对的，但没必要）。
+   */
+  try {
+    const cfgRoots = configStore!.snapshot().libraryRoots ?? [];
+    const mig = runRootsMigration({
+      db: handle.db,
+      dataDir,
+      roots: cfgRoots,
+      saveRoots: (next) => configStore!.update({ libraryRoots: next }),
+      syncTrackJson,
+    });
+    if (mig) {
+      const head = mig.rootPaths.slice(0, 5).join(' · ');
+      const more = mig.rootPaths.length > 5 ? ' …' : '';
+      console.log(
+        `[roots] 存量归拢：新增 ${mig.addedRoots} 个媒体路径根` +
+          (mig.rootPaths.length ? `（${head}${more}）` : '') +
+          `，重写 ${mig.resynced} 份档案` +
+          (mig.skippedByLimit ? `，${mig.skippedByLimit} 个目录超出上限未建` : '')
+      );
+    }
+  } catch (err) {
+    // 不拦启动：引用仍是 abs，功能照常；标记没写，下次启动会再试
+    console.warn('[roots] 存量归拢失败：', err);
+  }
+
+  /**
    * 监控目录。
    *
    * 配置读写一律经 `ConfigStore`（RULES §32：它是 config.json 的唯一读写方），
@@ -1350,16 +1566,65 @@ function registerIpc() {
    *
    * 日志放在 `userData/logs/`：它属于「这台机器上的运行痕迹」，不进 data/（那是作品内容）。
    */
-  monitorService = new MonitorService({
-    ctx: { db: handle.db, dataDir },
-    cfg: configStore!,
-    syncJson: (id) => syncTrackJson(id),
-    broadcast: (snap) => broadcast('monitor:changed', snap),
-    logDir: path.join(app.getPath('userData'), 'logs'),
-  });
+  /**
+   * 构造监控服务（不 start —— start 在全部 IPC 注册完之后）。
+   *
+   * 抽成函数是因为「重建数据库」要拿**新句柄**再造一个：`ctx.db` 是构造时捕获的对象，
+   * 换了库却不重建服务，watcher 会继续往已经关闭的连接里写，而且不报错。
+   */
+  const createMonitor = () => {
+    monitorService = new MonitorService({
+      ctx: { db: handle.db, dataDir },
+      cfg: configStore!,
+      syncJson: (id) => syncTrackJson(id),
+      broadcast: (snap) => broadcast('monitor:changed', snap),
+      logDir: path.join(app.getPath('userData'), 'logs'),
+    });
+  };
+  createMonitor();
 
   ipcMain.handle('app:meta', () => buildMeta());
   ipcMain.handle('app:open-data-dir', () => shell.openPath(dataDir));
+  /**
+   * 在系统文件管理器里选中一个文件。路径来自界面，但仍要在主进程再判一次：
+   * 渲染层传任意字符串过来时，`showItemInFolder` 对不存在的路径只会静默失败，
+   * 我们至少要让调用方知道“没打开”。
+   */
+  ipcMain.handle('shell:show-item', (_e, p) => {
+    const target = typeof p === 'string' ? p.trim() : '';
+    if (!target || !fs.existsSync(target)) return false;
+    shell.showItemInFolder(target);
+    return true;
+  });
+  /**
+   * 剪贴板（同步）。
+   *
+   * 为什么走 IPC 而不是 preload 直接 `import { clipboard }`：渲染进程开着 sandbox，
+   * preload 只能拿到极少数模块，`clipboard` 不在其中（调用不报错但剪贴板是空的）。
+   * Electron 44 起这个模块是异步的，所以两边都用 `handle` / `invoke`。
+   */
+  ipcMain.handle('clipboard:write', async (_e, text) => {
+    try {
+      await clipboard.writeText(String(text ?? ''));
+      return true;
+    } catch (err) {
+      console.log('[clipboard] 写入失败：', err);
+      return false;
+    }
+  });
+  ipcMain.handle('clipboard:read', async () => {
+    try {
+      /**
+       * Electron 44 起 `clipboard` 是**异步**的：`readText()` 返回 Promise，
+       * 不 await 直接当字符串用会得到 `[object Promise]`（实测）。
+       * 所以这里必须 await，`sendSync` 那种同步通道也就用不了了。
+       */
+      return String((await clipboard.readText()) ?? '');
+    } catch (err) {
+      console.log('[clipboard] 读取失败：', err);
+      return '';
+    }
+  });
   ipcMain.handle('config:get', () => configStore!.snapshot());
   ipcMain.handle('config:update', (_e, patch) => {
     const snap = configStore!.update(patch ?? {});
@@ -1443,8 +1708,16 @@ function registerIpc() {
 
   ipcMain.handle('tracks:list', (_e, q) => tracks.listTracks(ctx(), q ?? {}));
   ipcMain.handle('tracks:get', (_e, id) => tracks.getTrack(ctx(), id));
+  // 「所属作品」补全：所有顶层作品 / 独立曲目（不含乐章子项）
+  ipcMain.handle('tracks:works', () => tracks.listWorkOptions(ctx()));
   ipcMain.handle('tracks:upsert', (_e, patch) => {
     const id = tracks.upsertTrack(ctx(), patch);
+    // 导入器可能直接带着 filePath 建行：顺手补一条录音版本，
+    // 否则列表树里看不到可展开的音源（只在真有路径时跑，没有就立刻返回）
+    if (typeof patch?.filePath === 'string' && patch.filePath) {
+      autoRootFor(patch.filePath);
+      recordingIpc.ensureRecordingForTrack(ctx(), id);
+    }
     syncTrackJson(id);
     return id;
   });
@@ -1455,18 +1728,38 @@ function registerIpc() {
     return r;
   });
   // 拖入音频：登记作品 + 录音版本。JSON 镜像仍走这里，和手工登记同一条出口
+  /**
+   * 拖放 / 文件夹导入进来的音频，也要先归到「它所在的目录」这个根。
+   *
+   * 不建根的话，这些引用在 JSON 里就是 `abs` —— 和 0.99.6 那个坑一模一样：
+   * 当时能用，换机器全废。建根必须在 `syncTrackJson` 之前，
+   * 否则写出来还是绝对路径（下一次写回才会变）。
+   */
+  const rootDroppedPaths = (input: any) => {
+    const paths = Array.isArray(input?.paths) ? input.paths : [];
+    for (const p of paths) autoRootFor(String(p ?? ''));
+  };
   ipcMain.handle('tracks:import-audio', async (_e, input) => {
-    const r = await importDroppedAudio(ctx(), input ?? {});
+    const payload = input ?? {};
+    const r = await importDroppedAudio(ctx(), payload);
+    rootDroppedPaths(payload);
     for (const t of r.tracks) syncTrackJson(t.id);
     return r;
   });
-  const syncDrop = (r: { tracks?: { id: string }[] }) => {
+  const syncDrop = (r: { tracks?: { id: string }[] }, input?: any) => {
+    rootDroppedPaths(input);
     for (const t of r?.tracks ?? []) if (t?.id) syncTrackJson(t.id);
     return r;
   };
   ipcMain.handle('drop:preview', async (_e, paths) => previewDrop(ctx(), paths));
-  ipcMain.handle('drop:commit-library', async (_e, input) => syncDrop(await commitLibraryDrop(ctx(), input ?? {})));
-  ipcMain.handle('drop:commit-detail-audio', async (_e, input) => syncDrop(await commitDetailAudio(ctx(), input ?? {})));
+  ipcMain.handle('drop:commit-library', async (_e, input) => {
+    const payload = input ?? {};
+    return syncDrop(await commitLibraryDrop(ctx(), payload), payload);
+  });
+  ipcMain.handle('drop:commit-detail-audio', async (_e, input) => {
+    const payload = input ?? {};
+    return syncDrop(await commitDetailAudio(ctx(), payload), payload);
+  });
   ipcMain.handle('drop:commit-detail-image', async (_e, input) => syncDrop(await commitDetailImages(ctx(), input ?? {})));
   ipcMain.handle('drop:commit-detail-lyric', async (_e, input) => syncDrop(await commitDetailLyrics(ctx(), input ?? {})));
 
@@ -1494,6 +1787,17 @@ function registerIpc() {
    * 上限 `MAX_FOLDER_IMPORT`：那个预览弹窗是逐行渲染的，几千行会把界面拖死，
    * 截断了就明说「这一批先导这些」，用户再点一次即可。
    */
+  /**
+   * 选一个目录（媒体路径根用）。只弹框、只回路径，不写任何配置 ——
+   * 写配置仍走 `config:update`，与「监控目录」那种「选完直接加」的语义分开。
+   */
+  ipcMain.handle('dialog:pick-directory', async () => {
+    const res = await dialog.showOpenDialog({
+      title: mt('prefs.mediaRootPickTitle'),
+      properties: ['openDirectory'],
+    });
+    return res.canceled ? null : (res.filePaths[0] ?? null);
+  });
   ipcMain.handle('dialog:pick-audio-folder', async (_e, recursive) => {
     const res = await dialog.showOpenDialog({
       title: mt('import.pickFolderTitle'),
@@ -1516,7 +1820,7 @@ function registerIpc() {
    * 界面每次操作后都拿同一份快照重画，不自己拼状态，避免两边说法不一致。
    */
   const mon = () => monitorService!;
-  ipcMain.handle('monitor:snapshot', () => mon().snapshot());
+  ipcMain.handle('monitor:snapshot', () => withMonitorRoots(mon().snapshot()));
   ipcMain.handle('monitor:pick-dirs', async () => {
     const res = await dialog.showOpenDialog({
       title: mt('mon.pickTitle'),
@@ -1524,12 +1828,22 @@ function registerIpc() {
     });
     return res.canceled ? [] : res.filePaths;
   });
-  ipcMain.handle('monitor:add', (_e, p) => mon().add(String(p ?? '')));
-  ipcMain.handle('monitor:remove', (_e, id) => mon().remove(String(id ?? '')));
-  ipcMain.handle('monitor:set-enabled', (_e, id, on) => mon().setEnabled(String(id ?? ''), on === true));
-  ipcMain.handle('monitor:update', (_e, id, patch) => mon().update(String(id ?? ''), patch ?? {}));
-  ipcMain.handle('monitor:scan-now', (_e, id) => mon().scanNow(String(id ?? '')));
-  ipcMain.handle('monitor:resolve-dup', (_e, key, action) => mon().resolveDuplicate(String(key ?? ''), String(action ?? '')));
+  ipcMain.handle('monitor:add', (_e, p) => {
+    const snap = mon().add(String(p ?? ''));
+    // 刚加的目录立刻变成媒体路径根：用户什么都没看见，但从此导入的音频都是相对路径
+    const added = syncRootsFromMonitor();
+    if (added) console.log(`[roots] 新监控目录补成媒体路径根：${added} 个`);
+    return withMonitorRoots(snap);
+  });
+  ipcMain.handle('monitor:remove', (_e, id) => withMonitorRoots(mon().remove(String(id ?? ''))));
+  ipcMain.handle('monitor:set-enabled', (_e, id, on) => withMonitorRoots(mon().setEnabled(String(id ?? ''), on === true)));
+  ipcMain.handle('monitor:update', (_e, id, patch) => withMonitorRoots(mon().update(String(id ?? ''), patch ?? {})));
+  ipcMain.handle('monitor:scan-now', (_e, id) => withMonitorRoots(mon().scanNow(String(id ?? ''))));
+  ipcMain.handle('monitor:resolve-dup', (_e, key, action) =>
+    mon()
+      .resolveDuplicate(String(key ?? ''), String(action ?? ''))
+      .then((snap) => withMonitorRoots(snap))
+  );
   ipcMain.handle('monitor:open-log-dir', async () => {
     const dir = path.dirname(mon().logFile);
     fs.mkdirSync(dir, { recursive: true });
@@ -1537,7 +1851,78 @@ function registerIpc() {
     return err ? { ok: false, path: dir } : { ok: true, path: dir };
   });
   // 建好之后按配置接回监控。放在这里而不是 registerIpc 开头：库和配置都已经就绪
-  monitorService.start();
+  monitorService!.start();
+
+  /* ---- 磁盘上的「可清理物」：渲染缓存 / 运行日志 / SQLite 重建 ----
+   *
+   * 三条共同口径：
+   *   - 只统计**逻辑大小**（和资源管理器「大小」列一致，实际占盘可能更小）；
+   *   - 全部异步 —— Code Cache 两三千个文件，同步走会卡住整个窗口；
+   *   - 清理一律走内核 / SQLite 自己的机制，不自己删缓存目录：
+   *     `Cache` 的索引和 data 块对不上，Chromium 起来会判定损坏并整盘重建，比不清更慢。
+   */
+  ipcMain.handle('storage:cache-stats', () => storageIpc.cacheStats());
+  ipcMain.handle('storage:cache-clear', () => storageIpc.cacheClear());
+  ipcMain.handle('storage:logs-stats', () => storageIpc.logsStats());
+  ipcMain.handle('storage:logs-clear', () => storageIpc.logsClear());
+  ipcMain.handle('storage:db-stats', () => storageIpc.dbStats(handle.dbPath));
+
+  /**
+   * 重建数据库 = 停监控 → 关连接 → 删文件 → 重开 → 从 JSON 重灌。
+   *
+   * 顺序不能换：先 `dispose()` 监控，否则 watcher 会在删库那一瞬往旧句柄写一行；
+   * 先关连接再删文件，否则 Windows 上文件被占用，报的是 EBUSY 而不是「重建失败」。
+   *
+   * 失败时尽量把库重新打开：宁可留一个**空库**继续跑，也不能让应用停在「连接已关闭」的状态 ——
+   * 那种状态下每次 IPC 都抛，界面看起来像整体崩了。
+   */
+  ipcMain.handle('storage:db-rebuild', async () => {
+    if (dbRebuilding) return { ok: false, busy: true };
+    dbRebuilding = true;
+    const reopen = () => {
+      handle = openDb();
+      syncVocab(handle.db, vocab);
+      createMonitor();
+      monitorService!.start();
+    };
+    try {
+      monitorService?.dispose();
+      monitorService = null;
+      handle.db.close();
+      for (const f of [handle.dbPath, `${handle.dbPath}-wal`, `${handle.dbPath}-shm`]) {
+        try {
+          fs.rmSync(f, { force: true });
+        } catch (err) {
+          throw new Error(`${path.basename(f)} 删不掉：${String(err)}`);
+        }
+      }
+      handle = openDb();
+      syncVocab(handle.db, vocab);
+      const seeded = seedFromTracks(handle.db, dataDir, vocab, true);
+      /**
+       * 把 WAL 并回主库。不做的话重灌的 226 份全躺在 WAL 里，
+       * 面板上会显示「主库 4 KB · WAL 1.4 MB」—— 看着像数据库坏了。
+       */
+      try {
+        handle.db.pragma('wal_checkpoint(TRUNCATE)');
+      } catch {
+        /* checkpoint 失败不影响数据，下次正常运行会自己做 */
+      }
+      createMonitor();
+      monitorService!.start();
+      return { ok: true, tracks: seeded.imported.length };
+    } catch (err) {
+      console.error('[db] 重建失败：', err);
+      try {
+        if (!handle.db.open) reopen();
+      } catch (again) {
+        console.error('[db] 重建失败后重开也失败：', again);
+      }
+      return { ok: false, error: String(err) };
+    } finally {
+      dbRebuilding = false;
+    }
+  });
 
   ipcMain.handle('tracks:rename', (_e, id, title) => {
     const r = tracks.renameTrack(ctx(), id, title);
@@ -1630,14 +2015,24 @@ function registerIpc() {
   ipcMain.handle('audio:resolve', (_e, trackId) => audioIpc.resolveAudio(ctx(), trackId));
   // 双击某个演奏版本：解析那一条录音的文件地址（不写库）
   ipcMain.handle('audio:resolveRecording', (_e, trackId, recId) => audioIpc.resolveRecordingAudio(ctx(), trackId, recId));
-  ipcMain.handle('audio:pick', (e, trackId) => {
-    const r = audioIpc.pickAudio(ctx(), trackId);
+  ipcMain.handle('audio:pick', async (e, trackId) => {
+    // 必须等对话框与写入完成：pickAudio 是异步的，提前 ensure 会拿到旧路径
+    const r = await audioIpc.pickAudio(ctx(), trackId);
+    /**
+     * 手动绑上音频之后立刻补一条录音版本行。
+     *
+     * `setAudioPath` 只写作品层的 `file_path`；列表树的音源子行只认 `recording`，
+     * 所以不补的话「刚选完音频，列表里还是不能展开」。有录音时这里什么也不做。
+     */
+    recordingIpc.ensureRecordingForTrack(ctx(), trackId);
     bumpProgressIfRaw(handle.db, trackId);
     syncTrackJson(trackId);
     return r;
   });
   ipcMain.handle('audio:setPath', (_e, trackId, filePath) => {
+    autoRootFor(filePath);
     const r = audioIpc.setAudioPath(ctx(), trackId, filePath);
+    recordingIpc.ensureRecordingForTrack(ctx(), trackId);
     bumpProgressIfRaw(handle.db, trackId);
     syncTrackJson(trackId);
     return r;
@@ -1645,6 +2040,31 @@ function registerIpc() {
   // 元数据面板：只读，不写库（「填入档案」走 tracks:update，保持单一写入口）
   // recId 有值 = 读那条录音版本自己的文件（元数据属于文件，不属于作品）
   ipcMain.handle('audio:tags', (_e, trackId, recId) => audioIpc.readTags(ctx(), trackId, recId ?? null));
+  /**
+   * 存量：同目录同名却还是两条独立作品的组。
+   *
+   * 监控页拿它画「同名不同格式」列表 —— 存量归拢是**用户点头**才做的动作
+   * （会软删一条作品），所以这里只读、不自动合并。
+   */
+  ipcMain.handle('audio:pairs', () => pendingPairs(handle.db));
+  ipcMain.handle('audio:merge-pair', (_e, keepTrackId, dropTrackId) => {
+    const keep = String(keepTrackId ?? '');
+    const drop = String(dropTrackId ?? '');
+    const r = mergePair(ctx(), keep, drop);
+    if (r.ok) {
+      // 被并掉的那条也要写回：它软删了，JSON 里得留下「已合并」的状态（软删不进 JSON，
+      // 所以这一句只是把 keep 的新音质清单落进档案）
+      syncTrackJson(keep);
+    }
+    return r;
+  });
+  ipcMain.handle('tracks:setAudioPolicy', (_e, trackId, policy) => {
+    const id = String(trackId ?? '');
+    const v = policy === 'all' || policy === 'highest' ? policy : null;
+    handle.db.prepare(`UPDATE track SET audio_policy = ?, updated_at = ? WHERE id = ?`).run(v, Date.now(), id);
+    syncTrackJson(id);
+    return v;
+  });
 
   /* ---- 波形缓存（磁盘层）：只存解码后的峰值金字塔，不是音频 ---- */
   ipcMain.handle('wave:get', (_e, meta) => waveIpc.waveGet(meta));
@@ -1663,6 +2083,7 @@ function registerIpc() {
   ipcMain.handle('recording:list', (_e, trackId) => recordingIpc.listRecordings(ctx(), trackId));
   ipcMain.handle('recording:get', (_e, id) => recordingIpc.getRecording(ctx(), id));
   ipcMain.handle('recording:save', (_e, patch) => {
+    if (typeof patch?.filePath === 'string') autoRootFor(patch.filePath);
     const r = recordingIpc.saveRecording(ctx(), patch);
     syncTrackJson(r?.trackId);
     return r;
@@ -1689,15 +2110,20 @@ function registerIpc() {
     syncTrackJson(trackId);
     return r;
   });
-  ipcMain.handle('recording:pick', (_e, trackId, recId) => {
-    const r = recordingIpc.pickRecordingAudio(ctx(), trackId, recId);
+  ipcMain.handle('recording:pick', async (_e, trackId, recId) => {
+    // 以前这里没 await：挑文件还没落库就先写了 JSON（写的是旧路径）。顺手修掉。
+    const r = await recordingIpc.pickRecordingAudio(ctx(), trackId, recId);
+    autoRootFor(r?.filePath);
     syncTrackJson(trackId);
     return r;
   });
   // 同一演奏版本追加一个音质 / 转码文件：子记录只带文件信息，演奏信息留在父版本
   ipcMain.handle('recording:pickVariant', (_e, parentId) =>
     recordingIpc.pickRecordingVariant(ctx(), String(parentId)).then((r) => {
-      if (r) syncTrackJson(r.trackId);
+      if (r) {
+        autoRootFor(r.filePath);
+        syncTrackJson(r.trackId);
+      }
       return r;
     })
   );

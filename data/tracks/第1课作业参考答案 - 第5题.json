@@ -1,6 +1,7 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "uuid": "tr-mwdzpzjf-9hwfs9180f",
+  "parentId": null,
   "title": {
     "original": "第1课作业参考答案 - 第5题",
     "lang": null,
@@ -13,10 +14,15 @@
     "bpm": 72,
     "tempoUnit": null,
     "tempoChange": false,
-    "description": null
+    "description": null,
+    "formNumber": null,
+    "opusNumber": null,
+    "subType": null,
+    "tempoTerm": null
   },
   "period": null,
   "genre": null,
+  "progress": null,
   "compositionType": null,
   "form": null,
   "album": null,
@@ -44,6 +50,129 @@
       }
     ]
   },
+  "recordings": [
+    {
+      "id": "rec-mwdzr20d-1tqcno61ua",
+      "isDefault": true,
+      "seqOrder": 0,
+      "file": {
+        "kind": "abs",
+        "path": "H:/Music Production/Cubase Projects/music-teaching/Mixdown/第1课作业参考答案 - 第5题.wav"
+      },
+      "media": {
+        "durationMs": 26667,
+        "format": "wav",
+        "sampleRate": 48000,
+        "channels": 2,
+        "bits": 24
+      }
+    },
+    {
+      "id": "rec-mwe0dwsy-vv0f2m956u",
+      "seqOrder": 1,
+      "file": {
+        "kind": "abs",
+        "path": "H:/Music Production/Cubase Projects/music-teaching/Mixdown/第1课作业参考答案 - 第5题 无 BW 块 无 iXML 块.wav"
+      },
+      "media": {
+        "durationMs": 26667,
+        "format": "wav",
+        "sampleRate": 48000,
+        "channels": 2,
+        "bits": 24
+      }
+    },
+    {
+      "id": "rec-mwdzrmbn-15hb60e1u4",
+      "seqOrder": 2,
+      "file": {
+        "kind": "abs",
+        "path": "H:/Music Production/Cubase Projects/music-teaching/Mixdown/第1课作业参考答案 - 第5题.mp3"
+      },
+      "media": {
+        "durationMs": 26704,
+        "format": "mp3",
+        "sampleRate": 44100,
+        "channels": 2,
+        "bits": 0
+      }
+    },
+    {
+      "id": "rec-mwdzru5v-lg979f1asi",
+      "seqOrder": 3,
+      "file": {
+        "kind": "abs",
+        "path": "H:/Music Production/Cubase Projects/music-teaching/Mixdown/第1课作业参考答案 - 第5题 48kHz.mp3"
+      },
+      "media": {
+        "durationMs": 26739,
+        "format": "mp3",
+        "sampleRate": 48000,
+        "channels": 2,
+        "bits": 0
+      }
+    },
+    {
+      "id": "rec-mwdzvhxo-eyswd717i3",
+      "seqOrder": 4,
+      "file": {
+        "kind": "abs",
+        "path": "H:/Music Production/Cubase Projects/music-teaching/Mixdown/第1课作业参考答案 - 第5题 by 格式工厂转码.mp3"
+      },
+      "media": {
+        "durationMs": 26736,
+        "format": "mp3",
+        "sampleRate": 48000,
+        "channels": 2,
+        "bits": 0
+      }
+    },
+    {
+      "id": "rec-mwdzz7mp-vgr97k7u39",
+      "seqOrder": 5,
+      "file": {
+        "kind": "abs",
+        "path": "H:/Music Production/Cubase Projects/music-teaching/Mixdown/第1课作业参考答案 - 第5题.flac"
+      },
+      "media": {
+        "durationMs": 26667,
+        "format": "flac",
+        "sampleRate": 48000,
+        "channels": 2,
+        "bits": 24
+      }
+    },
+    {
+      "id": "rec-mwe02b0i-8byue75xn1",
+      "seqOrder": 6,
+      "file": {
+        "kind": "abs",
+        "path": "H:/Music Production/Cubase Projects/music-teaching/Mixdown/第1课作业参考答案 - 第5题.ogg"
+      },
+      "media": {
+        "durationMs": 0,
+        "format": "ogg",
+        "sampleRate": 0,
+        "channels": 0,
+        "bits": 0
+      }
+    },
+    {
+      "id": "rec-mwe0chc9-1e5lnqrwem",
+      "seqOrder": 7,
+      "file": {
+        "kind": "abs",
+        "path": "H:/Music Production/Cubase Projects/music-teaching/Mixdown/第1课作业参考答案 - 第5题 第二版 无 BW 块.wav"
+      },
+      "media": {
+        "durationMs": 26667,
+        "format": "wav",
+        "sampleRate": 48000,
+        "channels": 2,
+        "bits": 24
+      }
+    }
+  ],
   "events": [
     {
       "lane": "degree",

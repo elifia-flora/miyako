@@ -114,3 +114,51 @@ test('未知变量原样保留；没有变量时一个字都不动', () => {
 test('全被省略时用 fallback，标题不会变空', () => {
   assert.equal(expandTitleTemplate(CLASSICAL, {}, { fallback: CLASSICAL }), CLASSICAL);
 });
+
+/* ---------------- 2026-12-13：新语法 `%{Name}` ---------------- */
+
+const CLASSICAL_NEW = '%{Composer} - %{form} %{Number of the form} in %{Key}, %{Opus Number}';
+
+test('新语法：与旧语法展开结果完全一致', () => {
+  const data = {
+    composer: 'Beethoven',
+    form: 'Sonata',
+    formNumber: '14',
+    key: 'C# minor',
+    opusNumber: '27/2',
+  };
+  assert.equal(expandTitleTemplate(CLASSICAL_NEW, data), expandTitleTemplate(CLASSICAL, data));
+  assert.equal(
+    expandTitleTemplate(CLASSICAL_NEW, data),
+    'Beethoven - Sonata 14 in C# minor, 27/2'
+  );
+});
+
+test('新语法：缺值同样整段消失，不会留下 `{}` 残渣', () => {
+  assert.equal(expandTitleTemplate('第二乐章 %{Sub-Type} - %{Tempo Term}', { tempoTerm: '柔板' }), '第二乐章 - 柔板');
+});
+
+test('混写：新旧两种格式可以在同一个模板里共存', () => {
+  assert.equal(expandTitleTemplate('%{Composer} - %form} in %{Key}', {
+    composer: 'A',
+    form: 'B',
+    key: 'C',
+  }), 'A - B in C');
+});
+
+test('切段与探测都认新语法，且变量片带 key', () => {
+  const segs = templateSegments('a %{Composer} - b');
+  assert.deepEqual(
+    segs.map((s) => [s.text, s.variable, s.key]),
+    [['a ', false, null], ['%{Composer}', true, 'composer'], [' - b', false, null]]
+  );
+  assert.equal(templateHasVars('%{Composer}'), true);
+  assert.equal(templateHasVars('%Composer}'), true);
+  // 百分号紧贴汉字（正文里的「50%」）不算变量
+  assert.equal(templateHasVars('前奏 50% 处'), false);
+});
+
+test('写坏的新语法：没有闭括号就原样保留（不静默吞掉）', () => {
+  assert.equal(expandTitleTemplate('%{Composer', { composer: 'X' }), '%{Composer');
+  assert.equal(expandTitleTemplate('%{}', { composer: 'X' }), '%{}');
+});

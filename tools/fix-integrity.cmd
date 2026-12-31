@@ -20,7 +20,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-node "tools\fix-integrity.mjs"
+node "tools\fix-integrity.mjs" --force
 set "RC=%ERRORLEVEL%"
 echo.
 if not "%RC%"=="0" (

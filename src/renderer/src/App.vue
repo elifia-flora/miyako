@@ -39,11 +39,15 @@ import FactoryDefaults from './components/FactoryDefaults.vue';
 import { onFactoryPrefsEvent, syncFactorySnapshot } from './factorySync';
 import RecordingManager from './components/RecordingManager.vue';
 import MonitorDirs from './components/MonitorDirs.vue';
+import MediaRoots from './components/MediaRoots.vue';
+import TextContextMenu from './components/TextContextMenu.vue';
+import PurgeDialog from './components/PurgeDialog.vue';
+import { showPath } from './paths';
 import AudioMetaDialog from './components/AudioMetaDialog.vue';
 import MetaApplyDialog from './components/MetaApplyDialog.vue';
 import { computeStartBars, formatMs, formatMsShort, tickToBarBeatSub, tickToMs } from '@shared/barbeat.js';
-import { movementPrefix, nextMovementOrdinal } from '@shared/movement.js';
-import { TEMPLATE_VARIABLES, templateSegments } from '@shared/titleTemplate.js';
+import { movementPrefix, parseMovementOrdinal } from '@shared/movement.js';
+import { TEMPLATE_VARIABLES, templateHasVars, templateSegments } from '@shared/titleTemplate.js';
 import { applyVariable, suggestVariables } from '@shared/templateSuggest.js';
 import { LOCALES, guessLocale } from '@shared/i18n.js';
 import { normalizeScrollbar, scrollbarHotPx } from '@shared/scrollbar.js';
@@ -91,6 +95,8 @@ const api = (window as any).api;
 
 const meta = ref<any>(null);
 const rows = ref<any[]>([]);
+/** 「所属作品」补全 / 显示用的顶层作品清单（不受当前搜索过滤影响） */
+const workOptions = ref<any[]>([]);
 const selectedId = ref<string | null>(null);
 const detail = ref<any>(null);
 /** 当前曲目的歌词解析结果（详情面板显示匹配状态用） */
@@ -347,9 +353,14 @@ async function trackMenuAddMovement() {
   if (!row) return;
   // 只有母作品能挂乐章：乐章子项自己不能再往下登记（决定 54：只做一层）
   if (row.parentId) return;
-  const n = nextMovementOrdinal((Array.isArray(row.movements) ? row.movements : []).map((m: any) => m.title));
+  const ms = Array.isArray(row.movements) ? row.movements : [];
+  const n = ms.reduce((mx: number, m: any, i: number) => {
+    const no = Number(m?.movementNo);
+    const v = Number.isFinite(no) && no > 0 ? Math.round(no) : movementOrdinalOf(m, i);
+    return Math.max(mx, v);
+  }, 0) + 1;
   const title = movementPrefix(n, locale.value);
-  const r = await api.tracks.create({ title, parentId: row.id });
+  const r = await api.tracks.create({ title, parentId: row.id, movementNo: n });
   await loadRows();
   await select(r.id);
   editRowId.value = r.id;
@@ -535,6 +546,27 @@ function recMenuMeta() {
   const m = recMenu.value;
   closeRecMenu();
   if (m) openMeta(m.row.id, m.rec?.id ?? null, shownTitleOf(m.row));
+}
+
+/**
+ * 录音行右键：复制这条音频的完整路径。
+ *
+ * 菜单里显示的是**文件名**（树里空间不够，全路径会挤掉时长），
+ * 但用户要复制的往往是整条路径 —— 拿去 Everything / 资源管理器搜。
+ * 显示形态走 showPath：Windows 上是反斜杠。
+ */
+function recMenuCopyPath() {
+  const p = recMenu.value?.rec?.filePath as string | undefined;
+  closeRecMenu();
+  if (!p) return;
+  api.clipboard?.writeText?.(showPath(p));
+}
+
+function recMenuReveal() {
+  const p = recMenu.value?.rec?.filePath as string | undefined;
+  closeRecMenu();
+  if (!p) return;
+  api.showItem?.(p);
 }
 
 /** 侧栏四块的展开 / 收起（默认全展开，状态记在本地） */const sideCollapsed = ref<Record<string, boolean>>(readSideCollapsed());
@@ -1236,6 +1268,29 @@ const PREF_TREE = [
     ],
   },
   {
+    /**
+     * 「文件」：和磁盘打交道的设置。
+     *
+     * 2026-12-12 按用户口径把「音频导入 / 媒体路径根 / 波形峰值缓存」从「播放」搬过来，
+     * 并补上「渲染缓存 / SQLite 数据库 / 运行日志」—— 判据只有一条：
+     * **这几项决定磁盘上有什么、占多少，不决定「怎么播」**。
+     *
+     * 顺序 = 从「源」到「派生物」：监控目录 → 导入策略 → 路径基准（媒体路径根）
+     * → 波形峰值 → 渲染缓存 → 数据库索引 → 运行日志。
+     */
+    id: 'file',
+    label: 'prefs.tabFile',
+    children: [
+      { id: 'file-monitor', label: 'prefs.monitorFiles' },
+      { id: 'file-import', label: 'prefs.audioImport' },
+      { id: 'file-roots', label: 'prefs.mediaRoots' },
+      { id: 'file-wave', label: 'prefs.waveCache' },
+      { id: 'file-render', label: 'prefs.renderCache' },
+      { id: 'file-db', label: 'prefs.db' },
+      { id: 'file-logs', label: 'prefs.logs' },
+    ],
+  },
+  {
     id: 'search',
     label: 'prefs.tabSearch',
     children: [{ id: 'search-scope', label: 'prefs.search' }],
@@ -1257,9 +1312,6 @@ const PREF_TREE = [
     children: [
       { id: 'play-step', label: 'prefs.step' },
       { id: 'play-click', label: 'prefs.versionClick' },
-      { id: 'play-wave', label: 'prefs.waveCache' },
-      { id: 'play-lyrics', label: 'prefs.lyrics' },
-      { id: 'play-desktop', label: 'prefs.desktopLyrics' },
     ],
   },
   {
@@ -1267,6 +1319,9 @@ const PREF_TREE = [
     label: 'prefs.tabWin',
     children: [
       { id: 'win-child', label: 'prefs.childWins' },
+      // 歌词播报器与桌面歌词都是「一个窗口」，归窗口组；它们原来在播放组，2026-12-11 按用户口径搬过来
+      { id: 'play-lyrics', label: 'prefs.lyrics' },
+      { id: 'play-desktop', label: 'prefs.desktopLyrics' },
       { id: 'win-config', label: 'prefs.startupConfig' },
     ],
   },
@@ -1275,6 +1330,7 @@ const prefsPanes = ref<HTMLElement | null>(null);
 const prefsTab = ref('look-lang');
 const prefOpen = ref<Record<string, boolean>>({
   look: true,
+  file: true,
   search: true,
   edit: true,
   play: true,
@@ -1477,14 +1533,24 @@ async function closePrefs() {
   showPrefs.value = false;
 }
 
-/** 开发侧栏：打开选项并滚到末尾的默认值配置。面板是 v-if，要等滚容器挂上。 */
-async function openFactoryPrefs() {
+/** 打开选项并滚到某一节。面板是 v-if，要等滚容器挂上再滚。 */
+async function openPrefsAt(id: string) {
   showPrefs.value = true;
   await nextTick();
-  scrollPrefsTo('factory');
+  scrollPrefsTo(id);
+}
+
+/** 开发侧栏：打开选项并滚到末尾的默认值配置 */
+function openFactoryPrefs() {
+  return openPrefsAt('factory');
 }
 
 function scrollPrefsTo(id: string) {
+  /* 这一项的「设置」本身就在监控窗口里；侧栏点它直接开监控，和区块里的按钮同一个动作 */
+  if (id === 'file-monitor') {
+    openMonitorFromPrefs();
+    return;
+  }
   const panes = prefsPanes.value;
   if (!panes) return;
   const el = panes.querySelector<HTMLElement>(`[data-sec="${id}"]`);
@@ -1610,8 +1676,11 @@ function onPrefsFindInput(ev: Event) {
  *
  * 上限是**每一层各自**的预算（内存、磁盘），因为两层的成本不同：
  * 内存贵在占用、磁盘贵在容量，合成一个池子反而说不清「关掉到底省了什么」。
+ *
+ * 档位到 512：单份峰值 1–3MB，512 是一百多首的量级；再大就该考虑「是不是该关掉」
+ * 而不是「再多给点」—— 波形是能重新算的，没必要跟音频本体抢空间。
  */
-const WAVE_LIMITS = [0, 32, 64, 128, 256];
+const WAVE_LIMITS = [0, 32, 64, 128, 256, 512];
 const waveLimit = ref<number>(readLimitMb());
 const waveUse = ref<any>({ memItems: 0, memBytes: 0, diskFiles: 0, diskBytes: 0 });
 
@@ -1644,10 +1713,151 @@ async function clearWave() {
   message.value = { key: 'msg.waveCleared', vars: { n } };
   void refreshWaveUse();
 }
+
+/* ---- 渲染缓存 / SQLite / 运行日志 ----
+ *
+ * 三者都是「删了不丢作品」，但代价依次变重。界面不设限额、不做自动清理：
+ *  - Chromium 缓存有 TTL 与水位驱逐，实测稳定在几百 MB（90 天以上的条目一个都没有）；
+ *  - 日志是排障的唯一线索，越少越好地删；
+ *  - 数据库是运行期依赖，删了要付一次全量重建。
+ * 所以这里只做「看清 + 手动清」，每个动作都要过一道不建议删的确认。
+ */
+const renderUse = ref<any>({ totalBytes: 0, httpBytes: 0, codeBytes: 0, codeFiles: 0 });
+const dbUse = ref<any>({ mainBytes: 0, walBytes: 0, totalBytes: 0, path: '' });
+const logUse = ref<any>({ files: 0, bytes: 0 });
+/** 渲染缓存要 walk 两个目录（几千个文件），<1s 但足以看到「0 B」闪一下 */
+const storagePending = ref(true);
+
+/** 字节 → 人看的单位。GB 级保留一位小数（0.6 GB），MB 取整 —— 面板上不需要 3 位小数 */
+function fmtSize(bytes: number) {
+  const b = Math.max(0, Number(bytes) || 0);
+  if (b >= 1024 ** 3) return `${(b / 1024 ** 3).toFixed(1)} GB`;
+  if (b >= 1024 ** 2) return `${Math.round(b / 1024 ** 2)} MB`;
+  if (b >= 1024) return `${Math.round(b / 1024)} KB`;
+  return `${Math.round(b)} B`;
+}
+const renderUseText = computed(() =>
+  storagePending.value
+    ? t('prefs.statPending')
+    : t('prefs.renderUse', { size: fmtSize(renderUse.value.totalBytes) })
+);
+const dbUseText = computed(() =>
+  t('prefs.dbUse', { size: fmtSize(dbUse.value.mainBytes), wal: fmtSize(dbUse.value.walBytes) })
+);
+const logUseText = computed(() =>
+  t('prefs.logsUse', { n: logUse.value.files, size: fmtSize(logUse.value.bytes) })
+);
+
+async function refreshStorageUse() {
+  storagePending.value = true;
+  try {
+    const [c, d, l] = await Promise.all([
+      api?.storage?.cacheStats?.(),
+      api?.storage?.dbStats?.(),
+      api?.storage?.logsStats?.(),
+    ]);
+    if (c) renderUse.value = c;
+    if (d) dbUse.value = d;
+    if (l) logUse.value = l;
+  } catch {
+    /* 统计失败不该挡住设置面板 */
+  } finally {
+    storagePending.value = false;
+  }
+}
+
+/** 弹窗对象：三处只有文案不同，结构一致 */
+type PurgeKind = 'render' | 'db' | 'logs';
+const purge = ref<PurgeKind | null>(null);
+const purgeBusy = ref(false);
+const purgeError = ref('');
+
+const purgeView = computed(() => {
+  const kind = purge.value;
+  if (!kind) return null;
+  if (kind === 'render') {
+    return {
+      title: t('purge.renderTitle'),
+      warn: t('purge.renderWarn'),
+      warnTone: 'danger' as const,
+      reasons: [t('purge.renderWhy1'), t('purge.renderWhy2'), t('purge.renderWhy3')],
+      note: t('purge.renderNote', { size: fmtSize(renderUse.value.totalBytes) }),
+      ok: t('purge.renderOk'),
+      meme: true,
+    };
+  }
+  if (kind === 'db') {
+    return {
+      title: t('purge.dbTitle'),
+      warn: t('purge.dbWarn'),
+      warnTone: 'warn' as const,
+      reasons: [t('purge.dbWhy1'), t('purge.dbWhy2'), t('purge.dbWhy3')],
+      /* 不给 note：占用数字在区块里已经写着（主库 / WAL），弹窗里再报一遍是噪音 */
+      ok: t('purge.dbOk'),
+      meme: false,
+    };
+  }
+  return {
+    title: t('purge.logsTitle'),
+    warn: t('purge.logsWarn'),
+    warnTone: 'danger' as const,
+    reasons: [t('purge.logsWhy1'), t('purge.logsWhy2')],
+    note: t('purge.logsNote', { n: logUse.value.files, size: fmtSize(logUse.value.bytes) }),
+    ok: t('purge.logsOk'),
+    meme: false,
+  };
+});
+
+function askPurge(kind: PurgeKind) {
+  purgeError.value = '';
+  purge.value = kind;
+  /* 弹窗里的「当前占用」必须现测：面板可能已经开了半小时，Chromium 自己也整理过 */
+  void refreshStorageUse();
+}
+function closePurge() {
+  if (purgeBusy.value) return;
+  purge.value = null;
+  purgeError.value = '';
+}
+
+async function doPurge() {
+  const kind = purge.value;
+  if (!kind || purgeBusy.value) return;
+  purgeBusy.value = true;
+  purgeError.value = '';
+  try {
+    if (kind === 'render') {
+      const r = await api.storage.cacheClear();
+      message.value = { key: r?.ok === false ? 'msg.purgePartial' : 'msg.renderCleared' };
+      purge.value = null;
+    } else if (kind === 'logs') {
+      const r = await api.storage.logsClear();
+      message.value = { key: 'msg.logsCleared', vars: { n: r?.removed ?? 0 } };
+      purge.value = null;
+    } else {
+      const r = await api.storage.dbRebuild();
+      if (!r?.ok) {
+        purgeError.value = r?.busy ? t('msg.purgeBusy') : t('msg.purgeFailed', { note: r?.error ?? '' });
+        return;
+      }
+      message.value = { key: 'msg.dbRebuilt', vars: { n: r.tracks ?? 0 } };
+      purge.value = null;
+      /* 库换了句柄，内部 id 可能重排：整窗重载是最省事、也最不会留下悬空引用的做法 */
+      window.setTimeout(() => window.location.reload(), 900);
+    }
+    await refreshStorageUse();
+  } catch (err) {
+    purgeError.value = t('msg.purgeFailed', { note: String(err) });
+  } finally {
+    purgeBusy.value = false;
+  }
+}
+
 /* 打开选项面板时刷新一次占用：数字必须是「现在的」，不能是上次关面板时的 */
 watch(showPrefs, (v) => {
   if (v) {
     void refreshWaveUse();
+    void refreshStorageUse();
     void nextTick(snapSideRails);
   }
   else {
@@ -2109,6 +2319,11 @@ const ZOOMS = [0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
 /* ---- 歌词播报器 / 桌面歌词选项 ---- */
 const lyricsAutoOpen = ref(readBool('ma-lyrics-auto', FACTORY_DEFAULTS.lyricsAuto));
+/**
+ * 同名不同格式的默认处理方式（config.json 的 audioImport.policy）。
+ * 单首可以在录音管理里覆盖；这里只是「新导入」的默认值。
+ */
+const audioPolicy = ref<'all' | 'highest'>('all');
 /* ---- 启动配置（userData/config.json） ----
  * 歌词 / 帮助的自动打开、安全模式都以文件为准；localStorage 只用于旧版本迁移。
  */
@@ -2241,6 +2456,7 @@ async function loadAppConfig() {
     }
     lyricsAutoOpen.value = cfg.startup.lyrics;
     helpAutoOpen.value = cfg.startup.help;
+    audioPolicy.value = cfg.audioImport?.policy === 'highest' ? 'highest' : 'all';
     safeMode.value = cfg.safeMode;
     scrollbarPref.value = normalizeScrollbar(cfg.scrollbar);
     applyScrollbarPref(scrollbarPref.value);
@@ -2258,6 +2474,7 @@ async function saveStartupConfig(patch: any) {
     const cfg = await api.config.update(patch);
     lyricsAutoOpen.value = cfg.startup.lyrics;
     helpAutoOpen.value = cfg.startup.help;
+    audioPolicy.value = cfg.audioImport?.policy === 'highest' ? 'highest' : 'all';
     safeMode.value = cfg.safeMode;
     scrollbarPref.value = normalizeScrollbar(cfg.scrollbar);
     applyScrollbarPref(scrollbarPref.value);
@@ -2272,6 +2489,22 @@ async function saveStartupConfig(patch: any) {
     configBusy.value = false;
   }
 }
+/**
+ * 从选项页打开监控窗口。
+ *
+ * 监控是个大窗口，选项是盖在上面的一层；两个都开着时监控会被选项挡住（实测）。
+ * 所以先收掉选项 —— 和「打开歌词播报器」开一个独立窗口的语义一致：
+ * 你去看那件事，选项等回来再说。
+ */
+function openMonitorFromPrefs() {
+  showPrefs.value = false;
+  showMonitor.value = true;
+}
+
+function saveAudioPolicy() {
+  void saveStartupConfig({ audioImport: { policy: audioPolicy.value } });
+}
+
 function saveLyricsAuto() {
   void saveStartupConfig({ startup: { lyrics: lyricsAutoOpen.value } });
 }
@@ -2351,6 +2584,12 @@ function onGlobalKey(ev: KeyboardEvent) {
   if (ev.key === 'Escape' && showMonitor.value) {
     ev.preventDefault();
     showMonitor.value = false;
+    return;
+  }
+  // 「新建作品？」三选框优先于选项页：Esc 只收它，不把底下的设置页也关掉
+  if (ev.key === 'Escape' && newWorkAsk.value) {
+    ev.preventDefault();
+    settleNewWork('cancel');
     return;
   }
   if (ev.key === 'Escape' && showPrefs.value && !confirmBox.value) {
@@ -2465,6 +2704,9 @@ const menus = computed<any[]>(() => {
         { label: t('menu.file.importFiles'), action: 'import-files' },
         { label: t('menu.file.importFolder'), action: 'import-folder' },
         { label: t('menu.file.monitorDirs'), action: 'monitor-dirs' },
+        /* 媒体路径根和监控目录同族（都是「文件在哪」），所以紧挨着放。
+           它没有独立窗口，动作是「打开选项并滚到那一节」。 */
+        { label: t('menu.file.mediaRoots'), action: 'media-roots' },
         { separator: true },
         { label: t('menu.file.register'), accel: 'Ctrl+R', action: 'register' },
         /* 删除只是「归档」（文件进 data/tracks/.archive），彻底删除在「维护」里。
@@ -3096,6 +3338,8 @@ async function onMenuAction(name: string) {
     case 'monitor-dirs':
       showMonitor.value = true;
       return;
+    case 'media-roots':
+      return void openPrefsAt('file-roots');
     case 'open-data':
       return api.openDataDir();
     case 'quit':
@@ -3362,10 +3606,36 @@ const tempoTermText = computed(() => tempoLabel(detail.value?.tempoTerm, locale.
 const detailMovementNo = computed(() => {
   const d = detail.value;
   if (!d?.parentId) return null;
+  if (d.movementNo != null) return d.movementNo;
   const parent = rows.value.find((r) => r.id === d.parentId);
   const list: any[] = Array.isArray(parent?.movements) ? parent.movements : [];
   const idx = list.findIndex((m) => m.id === d.id);
   return idx >= 0 ? movementOrdinalOf(list[idx], idx) : null;
+});
+
+/** 所属作品：显示展开后的作品标题（搜不搜得到都从 workOptions 里找，不依赖当前列表过滤） */
+const detailWorkOption = computed(() => {
+  const d = detail.value;
+  if (!d?.parentId) return null;
+  return (
+    workOptions.value.find((w: any) => w.id === d.parentId) ??
+    rows.value.find((r: any) => r.id === d.parentId) ??
+    null
+  );
+});
+const workText = computed(() =>
+  detailWorkOption.value ? displayTitleOf(detailWorkOption.value, locale.value) : ''
+);
+
+/**
+ * 标题开头是手写的「第三乐章 / III.」，且和显式序号对不上 → 橙色警示。
+ * 标题以模板变量开头（如 `%{Movement Number} 行板`）时前缀本来就跟着序号走，不算冲突。
+ */
+const movementNoWarn = computed(() => {
+  const d = detail.value;
+  if (!d?.parentId || d.movementNo == null) return false;
+  const literal = parseMovementOrdinal(d.title);
+  return literal != null && literal !== d.movementNo;
 });
 const detailTitleText = computed(() =>
   detail.value ? displayTitleOf(detail.value, locale.value, detailMovementNo.value) : ''
@@ -3435,19 +3705,151 @@ function writeHidden(next: Record<string, string[]>) {
   }
 }
 
+type DetailFieldDef = { id: string; label: string };
+
+/**
+ * 每个模块细分到字段（右键菜单的子菜单）。
+ * 只列当前曲目真正会出现的字段：制作名单按已有条目、体裁与结构按「作品 / 乐章」
+ * 分两套、没有网易云链接就不列网易云；`meter` / `bpm` 在模板里是分开的两项。
+ */
+const detailFields = computed<Record<string, DetailFieldDef[]>>(() => {
+  const d = detail.value;
+  const credits: DetailFieldDef[] = (creditRows.value.length
+    ? creditRows.value
+    : [{ key: 'composer', label: t('credit.composer') }]
+  ).map((c) => ({ id: c.key, label: c.label }));
+  const structure: DetailFieldDef[] = d?.parentId
+    ? [
+        { id: 'compositionType', label: t('detail.compositionType') },
+        { id: 'form', label: t('detail.form') },
+        { id: 'subType', label: t('detail.subType') },
+        { id: 'tempoTerm', label: t('detail.tempoTerm') },
+      ]
+    : [
+        { id: 'compositionType', label: t('detail.compositionType') },
+        { id: 'form', label: t('detail.form') },
+        { id: 'formNumber', label: t('detail.formNumber') },
+        { id: 'opusNumber', label: t('detail.opusNumber') },
+      ];
+  const sources: DetailFieldDef[] = [
+    ...(neteaseUrl.value ? [{ id: 'netease', label: t('detail.netease') }] : []),
+    { id: 'recordings', label: t('rec.title') },
+    { id: 'covers', label: t('detail.cover') },
+    { id: 'lyrics', label: t('detail.lyrics') },
+  ];
+  return {
+    progress: [{ id: 'progress', label: t('detail.progress') }],
+    subtitle: [{ id: 'subtitle', label: t('detail.subtitle') }],
+    aliases: [{ id: 'aliases', label: t('detail.alias') }],
+    moods: [{ id: 'moods', label: t('dim.mood') }],
+    meter: [
+      { id: 'meter', label: t('detail.meterOnly') },
+      { id: 'bpm', label: t('detail.bpmOnly') },
+    ],
+    key: [{ id: 'keys', label: t('detail.key') }],
+    credits,
+    composition: [{ id: 'composition', label: t('dim.composition') }],
+    instrumentation: [
+      { id: 'instrumentationAbstract', label: t('detail.instrumentationAbstract') },
+      { id: 'instruments', label: t('detail.instruments') },
+      { id: 'instrumentTech', label: t('detail.instrumentTech') },
+    ],
+    structure,
+    timeline: [{ id: 'timeline', label: t('detail.timeline') }],
+    sources,
+  };
+});
+
+function moduleFields(id: string): DetailFieldDef[] {
+  return detailFields.value[id] ?? [];
+}
+
+function fieldIdsOf(id: string): string[] {
+  return moduleFields(id).map((f) => f.id);
+}
+
 const hiddenSet = computed(() => new Set(hiddenModules.value[selectedId.value ?? ''] ?? []));
-/** 模块默认可见；只有被明确关掉的才隐藏 */
-/** 完成度默认不进详情。显式写上 `+progress` 才显示，和其它「关掉才隐藏」的模块相反。 */
-const showSection = (id: string) =>
-  id === 'progress' ? hiddenSet.value.has('+progress') : !hiddenSet.value.has(id);
+
+type SectionState = 'on' | 'off' | 'partial';
+
+/**
+ * 模块勾选状态：全显示 = ✓，全隐藏 = 空，部分字段隐藏 = 方框里套方块。
+ * 完成度是特例：默认不显示，显式写上 `+progress` 才显示，和其它「关掉才隐藏」相反。
+ */
+function sectionState(id: string): SectionState {
+  if (id === 'progress') return hiddenSet.value.has('+progress') ? 'on' : 'off';
+  if (hiddenSet.value.has(id)) return 'off';
+  const ids = fieldIdsOf(id);
+  if (!ids.length) return 'on';
+  const shown = ids.filter((f) => !hiddenSet.value.has(`${id}.${f}`)).length;
+  if (shown === 0) return 'off';
+  return shown === ids.length ? 'on' : 'partial';
+}
+
+/** 模块是否出现（全隐藏就不占版面，免得留下空标题） */
+const showSection = (id: string) => sectionState(id) !== 'off';
+
+/** 单个字段是否显示（所属模块整块隐藏或全关时一律不显示） */
+const showField = (modId: string, fieldId: string) => {
+  if (!showSection(modId)) return false;
+  if (modId === 'progress') return hiddenSet.value.has('+progress');
+  if (hiddenSet.value.has(`${modId}.${fieldId}`)) return false;
+  return true;
+};
+
+const visibleCreditRows = computed(() =>
+  creditRows.value.filter((c) => showField('credits', c.key))
+);
+
+function writeMarks(key: string, cur: Set<string>) {
+  writeHidden({ ...hiddenModules.value, [key]: [...cur] });
+}
 
 function toggleSection(id: string) {
   const key = selectedId.value ?? '';
   const cur = new Set(hiddenModules.value[key] ?? []);
-  const mark = id === 'progress' ? '+progress' : id;
-  if (cur.has(mark)) cur.delete(mark);
-  else cur.add(mark);
-  writeHidden({ ...hiddenModules.value, [key]: [...cur] });
+  const st = sectionState(id);
+  if (id === 'progress') {
+    if (st === 'on') cur.delete('+progress');
+    else cur.add('+progress');
+  } else if (st === 'on') {
+    // 整块关掉：清掉零散的字段隐藏记录，重新勾上时恢复全部字段
+    for (const f of fieldIdsOf(id)) cur.delete(`${id}.${f}`);
+    cur.add(id);
+  } else {
+    // 半选 / 全隐藏 → 全部显示
+    cur.delete(id);
+    for (const f of fieldIdsOf(id)) cur.delete(`${id}.${f}`);
+  }
+  writeMarks(key, cur);
+}
+
+/** 子菜单里点一个字段：独立开关；整块隐藏时点它 = 只把这一项露出来（半选） */
+function toggleField(modId: string, fieldId: string) {
+  if (modId === 'progress') {
+    toggleSection('progress');
+    return;
+  }
+  const key = selectedId.value ?? '';
+  const cur = new Set(hiddenModules.value[key] ?? []);
+  const fields = fieldIdsOf(modId);
+  if (cur.has(modId)) {
+    cur.delete(modId);
+    for (const f of fields) {
+      if (f === fieldId) cur.delete(`${modId}.${f}`);
+      else cur.add(`${modId}.${f}`);
+    }
+  } else {
+    const mark = `${modId}.${fieldId}`;
+    if (cur.has(mark)) cur.delete(mark);
+    else cur.add(mark);
+    // 所有字段都被单独关掉 = 整块隐藏，收回模块级标记里
+    if (fields.length && fields.every((f) => cur.has(`${modId}.${f}`))) {
+      for (const f of fields) cur.delete(`${modId}.${f}`);
+      cur.add(modId);
+    }
+  }
+  writeMarks(key, cur);
 }
 
 function resetSections() {
@@ -3455,8 +3857,21 @@ function resetSections() {
   writeHidden({ ...hiddenModules.value, [key]: ['+progress'] });
 }
 
-/** 右键菜单只记坐标；打开时按当时的数据渲染，不缓一份快照 */
-const ctxMenu = ref<null | { x: number; y: number }>(null);
+/** 右键菜单状态：坐标 + 子菜单开合 / 钉住 / 展开方向 */
+type CtxMenuState = {
+  x: number;
+  y: number;
+  /** 当前显示子菜单的模块 id */
+  openSub: string | null;
+  /** 点父项或子项后钉住：不跟悬停切换，直到点菜单外 */
+  pinned: boolean;
+  side: 'left' | 'right';
+  /** 子菜单纵向微调（防止展开后超出视口下缘） */
+  subShift: number;
+};
+
+const ctxMenu = ref<CtxMenuState | null>(null);
+const SUB_W = 180;
 
 function onDetailContextMenu(e: MouseEvent) {
   // 只认「空白处」：按钮 / 输入框 / 标签 / 表格 / 标题都有自己的右键语义，
@@ -3465,9 +3880,79 @@ function onDetailContextMenu(e: MouseEvent) {
   if (el?.closest('button, input, select, textarea, a, .tag, table, .d-head h2')) return;
   // 菜单高约 320px、宽 190px：贴着窗口边右键时往里收，别被裁掉
   ctxMenu.value = {
-    x: Math.min(e.clientX, window.innerWidth - 200),
-    y: Math.min(e.clientY, window.innerHeight - 340),
+    x: Math.max(4, Math.min(e.clientX, window.innerWidth - 200)),
+    y: Math.max(4, Math.min(e.clientY, window.innerHeight - 340)),
+    openSub: null,
+    pinned: false,
+    side: 'left',
+    subShift: 0,
   };
+}
+
+/** 子菜单展开后量一次：下方放不下就往回抬，贴住视口下缘以内 */
+function clampSubMenu() {
+  const st = ctxMenu.value;
+  if (!st || !st.openSub) return;
+  const sub = document.querySelector('.detail-menu .ctx-sub') as HTMLElement | null;
+  if (!sub) return;
+  const sr = sub.getBoundingClientRect();
+  const vh = window.innerHeight;
+  let dy = 0;
+  if (sr.bottom > vh - 8) dy -= sr.bottom - (vh - 8);
+  if (sr.top + dy < 8) dy += 8 - (sr.top + dy);
+  if (Math.abs(dy) > 0.5) st.subShift += dy;
+}
+
+/** 打开某个模块的子菜单；钉住后只有 force（点击）才换 */
+function showSubFor(id: string, force = false) {
+  const st = ctxMenu.value;
+  if (!st) return;
+  if (st.pinned && !force) return;
+  const menuEl = document.querySelector('.detail-menu') as HTMLElement | null;
+  const mr = menuEl?.getBoundingClientRect();
+  const side: 'left' | 'right' = mr && window.innerWidth - mr.right >= SUB_W + 10 ? 'right' : 'left';
+  if (st.openSub !== id || st.side !== side) {
+    st.openSub = id;
+    st.side = side;
+    st.subShift = 0;
+  }
+  void nextTick(() => clampSubMenu());
+}
+
+function onModuleHover(id: string) {
+  showSubFor(id);
+}
+
+function onModuleLeave(id: string) {
+  const st = ctxMenu.value;
+  if (!st || st.pinned) return;
+  if (st.openSub === id) st.openSub = null;
+}
+
+/**
+ * 点父项：
+ * - 已经钉住某个子菜单时，点「别的」父项只切换子菜单并继续钉住，不动它的勾选；
+ * - 再点一下当前这个父项（或菜单还没钉住时直接点）才开关模块。
+ */
+function onModuleClick(id: string) {
+  const st = ctxMenu.value;
+  if (!st) return;
+  if (st.pinned && st.openSub !== id) {
+    showSubFor(id, true);
+    return;
+  }
+  toggleSection(id);
+  st.pinned = true;
+  showSubFor(id, true);
+}
+
+/** 点子菜单项：切单个字段，子菜单保持钉住 */
+function onFieldClick(modId: string, fieldId: string) {
+  toggleField(modId, fieldId);
+  const st = ctxMenu.value;
+  if (!st) return;
+  st.pinned = true;
+  showSubFor(modId, true);
 }
 
 function closeCtxMenu() {
@@ -3548,11 +4033,16 @@ function seekToSection(s: any) {
  */
 async function loadRows(opts: { autoSelect?: boolean } = {}) {
   loading.value = true;
-  rows.value = await api.tracks.list({
-    text: text.value,
-    tags: filterTags.value.map((id) => ({ dim: '', id })),
-    includeTimelineNotes: searchNotes.value,
-  });
+  const [list, works] = await Promise.all([
+    api.tracks.list({
+      text: text.value,
+      tags: filterTags.value.map((id) => ({ dim: '', id })),
+      includeTimelineNotes: searchNotes.value,
+    }),
+    api.tracks.works(),
+  ]);
+  rows.value = list;
+  workOptions.value = Array.isArray(works) ? works : [];
   loading.value = false;
   if (opts.autoSelect !== false && !selectedId.value && rows.value.length) select(rows.value[0].id);
 }
@@ -3826,6 +4316,26 @@ function settleConfirm(v: boolean) {
   confirmBox.value = null;
   confirmResolver?.(v);
   confirmResolver = null;
+}
+
+/**
+ * 「所属作品」填了一个查不到的名字：三选一 —— 是（新建作品） / 否（不改） / 取消（回到编辑框）。
+ * 不用 confirmBox 是因为它只有两键，而这里「不新建」和「先别提交」是两种不同的退路。
+ */
+const newWorkAsk = ref<{ name: string } | null>(null);
+let newWorkResolver: ((v: 'yes' | 'no' | 'cancel') => void) | null = null;
+function askNewWork(name: string): Promise<'yes' | 'no' | 'cancel'> {
+  newWorkResolver?.('cancel');
+  newWorkResolver = null;
+  newWorkAsk.value = { name };
+  return new Promise((resolve) => {
+    newWorkResolver = resolve;
+  });
+}
+function settleNewWork(v: 'yes' | 'no' | 'cancel') {
+  newWorkAsk.value = null;
+  newWorkResolver?.(v);
+  newWorkResolver = null;
 }
 
 /**
@@ -4108,6 +4618,8 @@ type EditField =
   | 'tempoTerm'
   | 'album'
   | 'albumNo'
+  | 'work'
+  | 'movementNo'
   | 'meter'
   | 'bpm'
   | 'keys'
@@ -4169,6 +4681,10 @@ function fieldValue(field: EditField): string {
       return d.album ?? '';
     case 'albumNo':
       return d.albumTrackNo == null ? '' : String(d.albumTrackNo);
+    case 'work':
+      return workText.value;
+    case 'movementNo':
+      return d.movementNo == null ? '' : String(d.movementNo);
     case 'meter':
       // 未标注 = 空串，编辑框里是空的；placeholder 仍提示「如 4/4」
       return d.meter ?? '';
@@ -4221,6 +4737,7 @@ let fieldSugTimer: any = null;
 /** 哪个编辑字段有词表可补；其余字段（曲名、拍号…）返回 null */
 function suggestDim(field: EditField | null): string | null {
   if (field === 'title') return 'template';
+  if (field === 'work') return 'work';
   if (field === 'moods') return 'mood';
   if (field === 'genre') return 'genre';
   if (field === 'compositionType') return 'composition_type';
@@ -4238,7 +4755,7 @@ function fieldTailToken(s: string) {
 
 /** 标题模板补全看整条输入；其它词表字段只看光标所在的那一段 */
 function fieldToken(field: EditField | null, value: string): string {
-  return field === 'title' ? String(value ?? '').trim() : fieldTailToken(value);
+  return field === 'title' || field === 'work' ? String(value ?? '').trim() : fieldTailToken(value);
 }
 
 function closeFieldSug() {
@@ -4263,7 +4780,7 @@ async function refreshFieldSug() {
     /*
      * 标题补全有两类，顺序就是优先级：
      *   1. 预设（`for_Classical_Opus`）—— 整条替换，用户敲的就是它的名字；
-     *   2. 模板变量（`c` / `%c` / `Cp` → `%Composer}`）—— 插在光标处。
+     *   2. 模板变量（`c` / `%c` / `Cp` → `%{Composer}`）—— 插在光标处。
      */
     const vars = suggestVariables(editDraft.value, fieldCaret.value, 6).map((item) => ({
       id: `var:${item.key}`,
@@ -4283,6 +4800,28 @@ async function refreshFieldSug() {
     fieldSug.value = [...list, ...vars].slice(0, 8);
     // 预设会整条替换标题：默认不高亮，必须 ↓ / 鼠标选中才采纳
     fieldSugActive.value = -1;
+    fieldSugOpen.value = fieldSug.value.length > 0;
+    return;
+  }
+  if (dim === 'work') {
+    /*
+     * 所属作品：候选来自所有顶层作品 / 独立曲目（`workOptions`，不受当前搜索过滤影响）。
+     * 显示的是标题模板**展开后**的标题；模板一个变量都没换上时 displayTitleOf 会退回原文。
+     */
+    const q = token.toLowerCase();
+    const scored = (workOptions.value ?? [])
+      .map((w: any) => ({ id: w.id, name: displayTitleOf(w, locale.value), work: true }))
+      .filter((o: any) => !!o.name)
+      .map((o: any) => {
+        const n = o.name.toLowerCase();
+        const score = n === q ? 0 : n.startsWith(q) ? 1 : n.includes(q) ? 2 : 99;
+        return { ...o, score };
+      })
+      .filter((o: any) => o.score < 99)
+      .sort((a: any, b: any) => a.score - b.score);
+    if (editField.value !== 'work' || fieldToken(editField.value, editDraft.value).toLowerCase() !== q) return;
+    fieldSug.value = scored.slice(0, 8);
+    fieldSugActive.value = fieldSug.value.length ? 0 : -1;
     fieldSugOpen.value = fieldSug.value.length > 0;
     return;
   }
@@ -4342,6 +4881,17 @@ function applyFieldSug(s: any) {
     });
     return;
   }
+  // 所属作品：候选是展开后的作品标题，整段替换（不做词表那种逗号分段）
+  if (s?.work) {
+    editDraft.value = String(s.name ?? '');
+    closeFieldSug();
+    void nextTick(() => {
+      const el2 = editInput();
+      el2?.focus();
+      el2?.setSelectionRange?.(editDraft.value.length, editDraft.value.length);
+    });
+    return;
+  }
   const raw = editDraft.value;
   const m = /(?:^|[,，;；])(\s*)([^,，;；]*)$/.exec(raw);
   const head = m ? raw.slice(0, raw.length - m[2].length) : '';
@@ -4379,6 +4929,12 @@ function onFieldKey(ev: KeyboardEvent) {
     const el = ev.target as HTMLInputElement | null;
     if (el && typeof el.value === 'string') editDraft.value = el.value;
     const hit = fieldSugOpen.value && fieldSug.value.length ? fieldSug.value[fieldSugActive.value] : null;
+    if (hit?.work) {
+      editDraft.value = String(hit.name ?? '');
+      closeFieldSug();
+      void commitEdit();
+      return;
+    }
     if (hit?.variable || hit?.preset) {
       applyFieldSug(hit);
       return;
@@ -4442,6 +4998,30 @@ function commitOnBlur(e: FocusEvent) {
   const el = e.target as HTMLInputElement | null;
   if (el && typeof el.value === 'string') editDraft.value = el.value;
   void commitEdit();
+}
+
+/** 按界面看到的标题找工作：先比展开后的标题，再比档案原文（模板没换上时的回退） */
+function findWorkOptionByTitle(input: string): any | null {
+  const q = input.trim().toLowerCase();
+  if (!q) return null;
+  const list = workOptions.value ?? [];
+  const byDisplay = list.find((w: any) => displayTitleOf(w, locale.value).trim().toLowerCase() === q);
+  if (byDisplay) return byDisplay;
+  return list.find((w: any) => String(w?.title ?? '').trim().toLowerCase() === q) ?? null;
+}
+
+/** 取消「新建作品？」后回到编辑框，保留用户刚敲的文本 */
+function resumeFieldEdit(field: EditField, draft: string) {
+  if (!detail.value || editSaving.value) return;
+  editCancelled = false;
+  editDraft.value = draft;
+  editField.value = field;
+  void nextTick(() => {
+    const el = editInput();
+    el?.focus();
+    el?.select();
+    void refreshFieldSug();
+  });
 }
 
 async function saveEdit(field: EditField, raw: string) {
@@ -4512,6 +5092,35 @@ async function saveEdit(field: EditField, raw: string) {
     const n = Number(v);
     const next = v && Number.isFinite(n) && n > 0 ? Math.round(n) : null;
     if (next !== (d.albumTrackNo ?? null)) patch.albumTrackNo = next;
+  } else if (field === 'work') {
+    // 所属作品：界面输入标题，底层换算成作品 id；匹配不到时问「是 / 否 / 取消」
+    if (!v) invalid = 'detail.workRequired';
+    else {
+      let hit = findWorkOptionByTitle(v);
+      if (!hit) {
+        const choice = await askNewWork(v);
+        if (choice === 'cancel') {
+          // 回到编辑框，保留刚敲的名字方便改
+          resumeFieldEdit('work', v);
+          return;
+        }
+        if (choice !== 'yes') return;
+        try {
+          const created = await api.tracks.create({ title: v });
+          workOptions.value = await api.tracks.works();
+          hit = { id: created.id };
+        } catch (err: any) {
+          message.value = { key: 'msg.saveFailed', vars: { note: String(err?.message ?? err) } };
+          return;
+        }
+      }
+      if (hit.id !== d.parentId) patch.parentId = hit.id;
+    }
+  } else if (field === 'movementNo') {
+    // 乐章序号：正整数；空 / 非正数按「未标注」处理（排序时落到后面，再由添加顺序兜底）
+    const n = Number(v);
+    const next = v && Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+    if (next !== (d.movementNo ?? null)) patch.movementNo = next;
   } else if (field === 'meter') {
     // 留空 = 清除标注，回到「未标注」；网格与播放仍按 4/4 兜底
     if (!v.trim()) {
@@ -5986,6 +6595,76 @@ onBeforeUnmount(() => {
               >
             </span>
           </p>
+          <!-- 所属作品 / 乐章序号：只给乐章看。所属作品给人看标题、底层存 parentId；
+               乐章序号按正整数排序，标题里的手写序数和它对不上时标橙色。 -->
+          <template v-if="detail.parentId">
+            <p class="d-kv d-work" :class="{ empty: !workText }">
+              <span class="k">{{ t('detail.work') }}</span>
+              <span class="d-kv-v">
+                <input
+                  v-if="editField === 'work'"
+                  ref="editInputEl"
+                  v-model="editDraft"
+                  class="edit-input"
+                  :placeholder="t('detail.editWork')"
+                  :disabled="editSaving"
+                  @dblclick.stop
+                  @keydown.stop
+                  @keydown="onFieldKey"
+                  @input="onFieldInput"
+                  @click="onFieldCaret"
+                  @blur="commitOnBlur"
+                />
+                <span
+                  v-else
+                  class="editable"
+                  :title="t('detail.editWork')"
+                  @dblclick.stop="startEdit('work')"
+                  >{{ workText || t('detail.none') }}</span
+                >
+                <ul v-if="editField === 'work' && fieldSugOpen" class="field-sug work-sug">
+                  <li
+                    v-for="(s, i) in fieldSug"
+                    :key="s.id"
+                    :class="{ on: i === fieldSugActive }"
+                    @mousemove="fieldSugActive = i"
+                    @mousedown.prevent="applyFieldSug(s)"
+                  >
+                    <span class="sug-name">{{ s.name }}</span>
+                  </li>
+                </ul>
+              </span>
+            </p>
+            <p class="d-kv d-movement-no" :class="{ empty: detail.movementNo == null }">
+              <span class="k">{{ t('detail.movementNo') }}</span>
+              <span class="d-kv-v">
+                <input
+                  v-if="editField === 'movementNo'"
+                  ref="editInputEl"
+                  v-model="editDraft"
+                  class="edit-input num"
+                  type="number"
+                  min="1"
+                  step="1"
+                  :placeholder="t('detail.editMovementNo')"
+                  :disabled="editSaving"
+                  @dblclick.stop
+                  @keydown.stop
+                  @keydown.enter.prevent="commitOnEnter"
+                  @keydown.esc.prevent="cancelEdit"
+                  @blur="commitOnBlur"
+                />
+                <span
+                  v-else
+                  class="editable"
+                  :class="{ warn: movementNoWarn }"
+                  :title="movementNoWarn ? t('detail.movementNoMismatch') : t('detail.editMovementNo')"
+                  @dblclick.stop="startEdit('movementNo')"
+                  >{{ detail.movementNo == null ? t('detail.none') : t('detail.movementNoValue', { n: detail.movementNo }) }}</span
+                >
+              </span>
+            </p>
+          </template>
           <!-- 歌词挪到「音源与录音版本」区块的图片绑定下方 ——
                连接、绑定这一类「把外部文件接进来」的动作集中在一处，
                不用在面板上下两头来回找。 -->
@@ -6056,56 +6735,66 @@ onBeforeUnmount(() => {
 
         <!-- 拍号 / 速度 + 调性：值一律左对齐，冒号紧贴标签 -->
         <div class="d-sec" v-if="showSection('meter') || showSection('key')">
-          <div v-if="showSection('meter')" class="d-row">
-            <span class="k">{{ t('detail.meterBpm') }}</span>
+          <div v-if="showField('meter', 'meter') || showField('meter', 'bpm')" class="d-row">
+            <span class="k">{{
+              showField('meter', 'meter') && showField('meter', 'bpm')
+                ? t('detail.meterBpm')
+                : showField('meter', 'meter')
+                  ? t('detail.meterOnly')
+                  : t('detail.bpmOnly')
+            }}</span>
             <b class="num v">
-              <input
-                v-if="editField === 'meter'"
-                ref="editInputEl"
-                v-model="editDraft"
-                class="edit-input meter"
-                :placeholder="t('detail.editMeter')"
-                :disabled="editSaving"
-                @dblclick.stop
-                @keydown.stop
-                @keydown.enter.prevent="commitOnEnter"
-                @keydown.esc.prevent="cancelEdit"
-                @blur="commitOnBlur"
-              />
-              <span
-                v-else
-                class="editable meter-val"
-                :class="{ untagged: !detail.meter }"
-                :title="detail.meter ? t('detail.editMeter') : t('detail.untaggedMeterHint')"
-                @dblclick.stop="startEdit('meter')"
-                >{{ detail.meter ?? t('detail.untagged') }}</span
-              >
-              <span class="dot"> · </span>
-              <input
-                v-if="editField === 'bpm'"
-                ref="editInputEl"
-                v-model="editDraft"
-                class="edit-input bpm"
-                :placeholder="t('detail.editBpm')"
-                :disabled="editSaving"
-                @dblclick.stop
-                @keydown.stop
-                @keydown.enter.prevent="commitOnEnter"
-                @keydown.esc.prevent="cancelEdit"
-                @blur="commitOnBlur"
-              />
-              <span
-                v-else
-                class="editable bpm-val"
-                :class="{ untagged: detail.bpm == null }"
-                :title="detail.bpm != null ? t('detail.editBpm') : t('detail.untaggedBpmHint')"
-                @dblclick.stop="startEdit('bpm')"
-                >{{ detail.bpm ?? t('detail.untagged') }}</span
-              >
-              <span class="dot"> BPM</span>
+              <template v-if="showField('meter', 'meter')">
+                <input
+                  v-if="editField === 'meter'"
+                  ref="editInputEl"
+                  v-model="editDraft"
+                  class="edit-input meter"
+                  :placeholder="t('detail.editMeter')"
+                  :disabled="editSaving"
+                  @dblclick.stop
+                  @keydown.stop
+                  @keydown.enter.prevent="commitOnEnter"
+                  @keydown.esc.prevent="cancelEdit"
+                  @blur="commitOnBlur"
+                />
+                <span
+                  v-else
+                  class="editable meter-val"
+                  :class="{ untagged: !detail.meter }"
+                  :title="detail.meter ? t('detail.editMeter') : t('detail.untaggedMeterHint')"
+                  @dblclick.stop="startEdit('meter')"
+                  >{{ detail.meter ?? t('detail.untagged') }}</span
+                >
+              </template>
+              <span v-if="showField('meter', 'meter') && showField('meter', 'bpm')" class="dot"> · </span>
+              <template v-if="showField('meter', 'bpm')">
+                <input
+                  v-if="editField === 'bpm'"
+                  ref="editInputEl"
+                  v-model="editDraft"
+                  class="edit-input bpm"
+                  :placeholder="t('detail.editBpm')"
+                  :disabled="editSaving"
+                  @dblclick.stop
+                  @keydown.stop
+                  @keydown.enter.prevent="commitOnEnter"
+                  @keydown.esc.prevent="cancelEdit"
+                  @blur="commitOnBlur"
+                />
+                <span
+                  v-else
+                  class="editable bpm-val"
+                  :class="{ untagged: detail.bpm == null }"
+                  :title="detail.bpm != null ? t('detail.editBpm') : t('detail.untaggedBpmHint')"
+                  @dblclick.stop="startEdit('bpm')"
+                  >{{ detail.bpm ?? t('detail.untagged') }}</span
+                >
+                <span class="dot"> BPM</span>
+              </template>
               <!-- 拍号类型是算出来的（单/复/混合）。两套体系结论相反时挂 ⓘ：
                    悬停立刻出说明，不走 title 的浏览器延迟 -->
-              <template v-if="meterKind">
+              <template v-if="showField('meter', 'meter') && meterKind">
                 <span class="dot"> · </span>
                 <span class="mt-type" :class="{ amb: meterKind.ambiguous }">
                   <span class="mt-kind">{{ t(meterKind.kindKey) }}</span>
@@ -6170,7 +6859,7 @@ onBeforeUnmount(() => {
 
         <div class="d-sec" v-if="showSection('credits')">
           <div class="d-h">{{ t('detail.credits') }}</div>
-          <div v-for="c in creditRows" :key="c.key" class="d-row">
+          <div v-for="c in visibleCreditRows" :key="c.key" class="d-row">
             <span class="k">{{ c.label }}</span>
             <input
               v-if="editField === `credit:${c.key}`"
@@ -6243,7 +6932,7 @@ onBeforeUnmount(() => {
         <!-- 乐器组合：摘要（这一首到底用了什么编制）+ 乐器 + 演奏技法 -->
         <div class="d-sec" v-if="showSection('instrumentation')">
           <div class="d-h plain">{{ t('detail.instrumentation') }}</div>
-          <div class="d-row">
+          <div v-if="showField('instrumentation', 'instrumentationAbstract')" class="d-row">
             <span class="k">{{ t('detail.instrumentationAbstract') }}</span>
             <input
               v-if="editField === 'instrumentationAbstract'"
@@ -6268,7 +6957,7 @@ onBeforeUnmount(() => {
             >
           </div>
 
-          <div class="d-sub">
+          <div v-if="showField('instrumentation', 'instruments')" class="d-sub">
             <div class="d-sub-h">{{ t('detail.instruments') }}</div>
             <div v-if="tagsByDim.instrument?.length" class="tag-list">
               <span v-for="tag in tagsByDim.instrument" :key="tag.id" class="tag">
@@ -6288,7 +6977,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="d-sub">
+          <div v-if="showField('instrumentation', 'instrumentTech')" class="d-sub">
             <div class="d-sub-h">{{ t('detail.instrumentTech') }}</div>
             <div v-if="tagsByDim.instrument_technique?.length" class="tag-list">
               <span v-for="tag in tagsByDim.instrument_technique" :key="tag.id" class="tag">
@@ -6316,7 +7005,7 @@ onBeforeUnmount(() => {
         <div class="d-sec" v-if="showSection('structure')">
           <div class="d-h plain">{{ t('detail.structure') }}</div>
 
-          <div class="d-pick" data-field="compositionType">
+          <div v-if="showField('structure', 'compositionType')" class="d-pick" data-field="compositionType">
             <div class="d-row">
               <span class="k">{{ t('detail.compositionType') }}</span>
               <input
@@ -6355,7 +7044,7 @@ onBeforeUnmount(() => {
             </ul>
           </div>
 
-          <div class="d-pick" data-field="form">
+          <div v-if="showField('structure', 'form')" class="d-pick" data-field="form">
             <div class="d-row">
               <span class="k">{{ t('detail.form') }}</span>
               <input
@@ -6398,7 +7087,7 @@ onBeforeUnmount(() => {
                流行作品没有作品号时填 N/A，中文界面读作「不适用」。
                这两项只对母作品 / 独立作品有意义，乐章子项不重复显示。 -->
           <template v-if="!detail.parentId">
-            <div class="d-pick" data-field="formNumber">
+            <div v-if="showField('structure', 'formNumber')" class="d-pick" data-field="formNumber">
               <div class="d-row">
                 <span class="k">{{ t('detail.formNumber') }}</span>
                 <input
@@ -6425,7 +7114,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div class="d-pick" data-field="opusNumber">
+            <div v-if="showField('structure', 'opusNumber')" class="d-pick" data-field="opusNumber">
               <div class="d-row">
                 <span class="k">{{ t('detail.opusNumber') }}</span>
                 <input
@@ -6456,7 +7145,7 @@ onBeforeUnmount(() => {
           <!-- 乐章的两项：子体裁从体裁树补全，速度术语是自由文本。
                标题模板 `%Sub-Type}` / `%Tempo Term}` 就取这里，缺哪项就整段省略。 -->
           <template v-if="detail.parentId">
-            <div class="d-pick" data-field="subType">
+            <div v-if="showField('structure', 'subType')" class="d-pick" data-field="subType">
               <div class="d-row">
                 <span class="k">{{ t('detail.subType') }}</span>
                 <input
@@ -6495,7 +7184,7 @@ onBeforeUnmount(() => {
               </ul>
             </div>
 
-            <div class="d-pick" data-field="tempoTerm">
+            <div v-if="showField('structure', 'tempoTerm')" class="d-pick" data-field="tempoTerm">
               <div class="d-row">
                 <span class="k">{{ t('detail.tempoTerm') }}</span>
                 <input
@@ -6557,21 +7246,21 @@ onBeforeUnmount(() => {
         <div class="d-sec" v-if="showSection('sources')">
           <div class="d-h d-h-act">
             <span>{{ t('detail.sources') }}</span>
-            <span class="d-h-count">{{ t('rec.count', { n: recordings.length }) }}</span>
+            <span v-if="showField('sources', 'recordings')" class="d-h-count">{{ t('rec.count', { n: recordings.length }) }}</span>
             <!-- 版本一多，逐版本的三四个按钮会把面板挤爆；统一收进管理窗口。
                  打开时定位到「当前在看的这一版」，而不是永远第一条。 -->
-            <button class="chip tiny d-manage" @click="openRecManager(activeRecording?.id)">
+            <button v-if="showField('sources', 'recordings')" class="chip tiny d-manage" @click="openRecManager(activeRecording?.id)">
               {{ t('rec.manage') }}
             </button>
           </div>
 
           <!-- 作品层的网易云链接仍单独一行：它属于「这部作品在网上有」，
                而不是某一个录音版本 -->
-          <div class="d-row" v-if="neteaseUrl">
+          <div class="d-row" v-if="neteaseUrl && showField('sources', 'netease')">
             <span class="k">{{ t('detail.netease') }}</span>
             <b class="v"><button class="chip" :title="t('detail.openTitle')" @click="openLink(neteaseUrl)">{{ t('detail.open') }}</button></b>
           </div>
-          <p v-if="!detail.hasAudio && neteaseUrl" class="faint tiny">
+          <p v-if="!detail.hasAudio && neteaseUrl && showField('sources', 'netease')" class="faint tiny">
             {{ t('detail.neteaseNote') }}
           </p>
 
@@ -6579,7 +7268,7 @@ onBeforeUnmount(() => {
                单击 = 切到这一版（波形、播放条的原点都跟着它）；双击 = 打开管理窗口。
                和中间列表的版本子行保持同一套手势，免得同一个动作在两处有两种含义。
                顺序第一的那条绿点常亮 —— 点作品播放会先播它，但不写任何文字标签。 -->
-          <div class="rec-list">
+          <div v-if="showField('sources', 'recordings')" class="rec-list">
             <button
               v-for="r in recordings"
               :key="r.id"
@@ -6600,7 +7289,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 封面：跟在音频下面。只显示绿色文件名（省地方、不抢戏），点开才看图 -->
-          <div class="d-covers">
+          <div v-if="showField('sources', 'covers')" class="d-covers">
             <template v-if="shownCover">
               <button class="cover-file" :title="t('detail.coverView')" @click="viewCover">
                 {{ shownCover.name }}
@@ -6615,7 +7304,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 歌词：紧跟在图片绑定后面。两者都是「把外部文件接到这首作品上」 -->
-          <div class="d-lyrics">
+          <div v-if="showField('sources', 'lyrics')" class="d-lyrics">
             <span class="k">{{ t('detail.lyrics') }}</span>
             <template v-if="detail.instrumental">
               <span class="inst-tag">{{ t('detail.instrumental') }}</span>
@@ -6643,24 +7332,57 @@ onBeforeUnmount(() => {
           详情面板再放一个输入框，等于同一个数有两个入口、还容易改错版本。
         -->
 
-        <!-- 右键菜单：模块显隐。放 aside 里，跟着详情面板一起存在 -->
+        <!-- 右键菜单：模块 + 字段显隐。放 aside 里，跟着详情面板一起存在 -->
         <div
           v-if="ctxMenu"
-          class="ctxmenu"
+          class="ctxmenu detail-menu"
           :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
           @contextmenu.prevent
           @pointerdown.stop
         >
           <div class="ctx-h">{{ t('detail.modules') }}</div>
-          <button
+          <div
             v-for="m in DETAIL_MODULES"
             :key="m.id"
-            class="ctx-item"
-            :class="{ off: !showSection(m.id) }"
-            @click="toggleSection(m.id)"
+            class="ctx-row"
+            @mouseenter="onModuleHover(m.id)"
+            @mouseleave="onModuleLeave(m.id)"
           >
-            <span class="ctx-tick">{{ showSection(m.id) ? '✓' : '' }}</span>{{ t(m.labelKey) }}
-          </button>
+            <button
+              class="ctx-item"
+              :class="{ off: sectionState(m.id) === 'off', partial: sectionState(m.id) === 'partial' }"
+              @click="onModuleClick(m.id)"
+            >
+              <span class="ctx-tick">
+                <template v-if="sectionState(m.id) === 'on'">✓</template>
+                <span v-else-if="sectionState(m.id) === 'partial'" class="ctx-box" aria-hidden="true">
+                  <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
+                    <rect x="1" y="1" width="12" height="12" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4" />
+                    <rect x="4.5" y="4.5" width="5" height="5" rx="0.5" fill="currentColor" />
+                  </svg>
+                </span>
+              </span>
+              <span class="ctx-label">{{ t(m.labelKey) }}</span>
+              <span class="ctx-arrow">›</span>
+            </button>
+            <div
+              v-if="ctxMenu.openSub === m.id"
+              class="ctx-sub"
+              :class="ctxMenu.side"
+              :style="{ top: ctxMenu.subShift - 4 + 'px' }"
+            >
+              <button
+                v-for="f in moduleFields(m.id)"
+                :key="f.id"
+                class="ctx-item"
+                :class="{ off: !showField(m.id, f.id) }"
+                @click="onFieldClick(m.id, f.id)"
+              >
+                <span class="ctx-tick"><template v-if="showField(m.id, f.id)">✓</template></span>
+                <span class="ctx-label">{{ f.label }}</span>
+              </button>
+            </div>
+          </div>
           <div class="ctx-sep" />
           <button class="ctx-item" @click="resetSections">
             <span class="ctx-tick">↺</span>{{ t('detail.modulesAll') }}
@@ -6702,13 +7424,15 @@ onBeforeUnmount(() => {
       v-if="showRecManager && detail"
       :track-id="detail.id"
       :recordings="recordings"
+      :audio-policy="detail.audioPolicy"
       :initial-id="recManagerInitial"
       @close="showRecManager = false"
       @changed="onRecManagerChanged"
     />
 
     <!-- 监控指定路径的文件变化：目录清单、状态、手动扫描、重复文件 -->
-    <MonitorDirs v-if="showMonitor" @close="showMonitor = false" />
+    <!-- 合并会软删一条作品：列表和左上角的总数都要重算，所以走 refreshDetail -->
+    <MonitorDirs v-if="showMonitor" @close="showMonitor = false" @changed="void refreshDetail()" />
 
     <!-- 导入文件夹：先定范围（含不含子目录），再弹系统目录框。
          这一问必须放在选目录之前 —— 选完才问「要不要递归」就得重扫一遍。 -->
@@ -6805,6 +7529,11 @@ onBeforeUnmount(() => {
       @contextmenu.prevent
     >
       <button class="ctx-item" @click="recMenuMeta()">{{ t('recCtx.meta') }}</button>
+      <template v-if="recMenu.rec?.filePath">
+        <div class="ctx-sep" />
+        <button class="ctx-item" @click="recMenuCopyPath()">{{ t('textMenu.copyPath') }}</button>
+        <button class="ctx-item" @click="recMenuReveal()">{{ t('textMenu.showInFolder') }}</button>
+      </template>
     </div>
 
     <!-- 音频元数据：只读看文件里写了什么；「填入档案」会先弹确认窗口再写 -->
@@ -6975,6 +7704,19 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <!-- 「所属作品」查不到时：是（新建作品）/ 否（不改）/ 取消（回编辑框） -->
+    <div v-if="newWorkAsk" class="modal-mask above" @click.self="settleNewWork('cancel')">
+      <div class="modal confirm" role="alertdialog" aria-modal="true" tabindex="-1">
+        <h3>{{ t('detail.newWorkTitle') }}</h3>
+        <p class="confirm-body">{{ t('detail.newWorkBody', { name: newWorkAsk.name }) }}</p>
+        <div class="confirm-actions">
+          <button class="chip on" @click="settleNewWork('yes')">{{ t('common.yes') }}</button>
+          <button class="chip" @click="settleNewWork('no')">{{ t('common.no') }}</button>
+          <button class="chip" @click="settleNewWork('cancel')">{{ t('common.cancel') }}</button>
+        </div>
+      </div>
+    </div>
+
     <!-- 确认框：删录音这类不可撤销的动作先问一句。`above` 让它在选项面板之上 -->
     <div v-if="confirmBox" class="modal-mask above" @click.self="settleConfirm(false)">
       <!-- 确认键在**左**、实心红：破坏性动作放在视线第一个落点上，且一眼看出是红的。
@@ -7047,6 +7789,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="side-i"
                   :class="{ on: prefsTab === c.id }"
+                  :data-pref="c.id"
                   @click="scrollPrefsTo(c.id)"
                 >
                   <span class="side-label">{{ t(c.label) }}</span>
@@ -7368,6 +8111,112 @@ onBeforeUnmount(() => {
           <p class="faint tiny">{{ t('prefs.numeralNote') }}</p>
         </div>
 
+        <div class="s-sec" data-group="file" data-sec="file-monitor">
+          <div class="s-h">{{ t('prefs.monitorFiles') }}</div>
+          <p class="faint tiny">{{ t('prefs.monitorFilesNote') }}</p>
+          <!-- 真正的设置在监控窗口里：选项页只做入口，不再实现一遍同样的表单 -->
+          <button class="chip" style="margin-top: 6px" @click="openMonitorFromPrefs">
+            {{ t('prefs.openMonitor') }}
+          </button>
+        </div>
+
+        <div class="s-sec" data-group="file" data-sec="file-import">
+          <div class="s-h">{{ t('prefs.audioImport') }}</div>
+          <p class="faint tiny">{{ t('prefs.audioImportNote') }}</p>
+          <label class="pref-row">
+            <input
+              type="radio"
+              name="audio-policy"
+              value="all"
+              v-model="audioPolicy"
+              data-field="audioPolicyAll"
+              :disabled="configBusy"
+              @change="saveAudioPolicy"
+            />
+            {{ t('prefs.audioPolicyAll') }}
+          </label>
+          <label class="pref-row">
+            <input
+              type="radio"
+              name="audio-policy"
+              value="highest"
+              v-model="audioPolicy"
+              data-field="audioPolicyHighest"
+              :disabled="configBusy"
+              @change="saveAudioPolicy"
+            />
+            {{ t('prefs.audioPolicyHighest') }}
+          </label>
+        </div>
+
+        <div class="s-sec" data-group="file" data-sec="file-roots">
+          <div class="s-h">{{ t('prefs.mediaRoots') }}</div>
+          <p class="faint tiny">{{ t('prefs.mediaRootsNote') }}</p>
+          <MediaRoots />
+        </div>
+
+        <div class="s-sec" data-group="file" data-sec="file-wave">
+          <div class="s-h">{{ t('prefs.waveCache') }}</div>
+          <p class="faint tiny">{{ t('prefs.waveCacheNote') }}</p>
+          <div class="zoom-row">
+            <button
+              v-for="mb in WAVE_LIMITS"
+              :key="mb"
+              class="chip"
+              :class="{ on: waveLimit === mb }"
+              @click="applyWaveLimit(mb)"
+            >
+              {{ mb === 0 ? t('prefs.waveOff') : mb + ' MB' }}
+            </button>
+          </div>
+          <div class="pref-row-group" style="margin-top: 6px">
+            <span class="faint tiny">{{ waveUseText }}</span>
+            <span class="grow" />
+            <button class="chip" :disabled="!waveUse.memItems && !waveUse.diskFiles" @click="clearWave()">
+              {{ t('prefs.waveClear') }}
+            </button>
+          </div>
+        </div>
+
+        <div class="s-sec" data-group="file" data-sec="file-render">
+          <div class="s-h">{{ t('prefs.renderCache') }}</div>
+          <p class="faint tiny">{{ t('prefs.renderCacheNote') }}</p>
+          <div class="pref-row-group" style="margin-top: 6px">
+            <span class="faint tiny">{{ renderUseText }}</span>
+            <span class="grow" />
+            <button class="chip" :disabled="!renderUse.totalBytes" @click="askPurge('render')">
+              {{ t('prefs.renderClear') }}
+            </button>
+          </div>
+        </div>
+
+        <div class="s-sec" data-group="file" data-sec="file-db">
+          <div class="s-h">{{ t('prefs.db') }}</div>
+          <p class="faint tiny">{{ t('prefs.dbNote') }}</p>
+          <div class="pref-row-group" style="margin-top: 6px">
+            <span class="faint tiny">{{ dbUseText }}</span>
+            <span class="grow" />
+            <button class="chip" :disabled="purgeBusy" @click="askPurge('db')">
+              {{ t('prefs.dbRebuild') }}
+            </button>
+          </div>
+        </div>
+
+        <div class="s-sec" data-group="file" data-sec="file-logs">
+          <div class="s-h">{{ t('prefs.logs') }}</div>
+          <p class="faint tiny">{{ t('prefs.logsNote') }}</p>
+          <div class="pref-row-group" style="margin-top: 6px">
+            <span class="faint tiny">{{ logUseText }}</span>
+            <span class="grow" />
+            <button class="chip" style="margin-right: 6px" @click="api.monitor.openLogDir()">
+              {{ t('prefs.logsOpen') }}
+            </button>
+            <button class="chip" :disabled="!logUse.files" @click="askPurge('logs')">
+              {{ t('prefs.logsClear') }}
+            </button>
+          </div>
+        </div>
+
         <div class="s-sec" data-group="search" data-sec="search-scope">
           <div class="s-h">{{ t('prefs.search') }}</div>
           <p class="faint tiny">{{ t('prefs.searchNote') }}</p>
@@ -7552,7 +8401,9 @@ onBeforeUnmount(() => {
             <div class="tpl-vars">
               <span class="faint tiny">{{ t('prefs.templateVars') }}</span>
               <span v-for="v in TEMPLATE_VARIABLES" :key="v.key" class="tpl-var">
-                <b>%{{ v.name }}}</b>
+                <!-- 拼字符串而不是直接写 `%{` + 插值：两种花括号连着写，Vue 模板会把 `{{{`
+                     当成插值的开头，解析出一个无效表达式 -->
+                <b>{{ '%{' + v.name + '}' }}</b>
                 <em>{{ legendText(v) }}</em>
               </span>
             </div>
@@ -7679,30 +8530,22 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="s-sec" data-group="play" data-sec="play-wave">
-          <div class="s-h">{{ t('prefs.waveCache') }}</div>
-          <p class="faint tiny">{{ t('prefs.waveCacheNote') }}</p>
-          <div class="zoom-row">
-            <button
-              v-for="mb in WAVE_LIMITS"
-              :key="mb"
-              class="chip"
-              :class="{ on: waveLimit === mb }"
-              @click="applyWaveLimit(mb)"
-            >
-              {{ mb === 0 ? t('prefs.waveOff') : mb + ' MB' }}
-            </button>
-          </div>
-          <div class="pref-row-group" style="margin-top: 6px">
-            <span class="faint tiny">{{ waveUseText }}</span>
-            <span class="grow" />
-            <button class="chip" :disabled="!waveUse.memItems && !waveUse.diskFiles" @click="clearWave()">
-              {{ t('prefs.waveClear') }}
-            </button>
-          </div>
+        <div class="s-sec" data-group="win" data-sec="win-child">
+          <div class="s-h">{{ t('prefs.childWins') }}</div>
+          <label class="pref-row">
+            <input
+              type="checkbox"
+              v-model="helpAutoOpen"
+              data-field="helpAuto"
+              :disabled="safeMode || configBusy"
+              @change="saveHelpAuto"
+            />
+            {{ t('prefs.helpAuto') }}
+          </label>
+          <p class="faint tiny">{{ t('prefs.helpAutoNote') }}</p>
         </div>
 
-        <div class="s-sec" data-group="play" data-sec="play-lyrics">
+        <div class="s-sec" data-group="win" data-sec="play-lyrics">
           <div class="s-h">{{ t('prefs.lyrics') }}</div>
           <p class="faint tiny">{{ t('prefs.lyricsNote') }}</p>
           <label class="pref-row">
@@ -7718,7 +8561,7 @@ onBeforeUnmount(() => {
           <button class="chip" style="margin-top:6px" @click="api.win.openLyrics()">{{ t('prefs.lyricsOpen') }}</button>
         </div>
 
-        <div class="s-sec" data-group="play" data-sec="play-desktop">
+        <div class="s-sec" data-group="win" data-sec="play-desktop">
           <div class="s-h">{{ t('prefs.desktopLyrics') }}</div>
           <p class="faint tiny">{{ t('prefs.desktopLyricsNote') }}</p>
           <label class="pref-row"><input type="checkbox" v-model="desktopEnable" @change="syncDesktopEnable" /> {{ t('prefs.desktopEnable') }}</label>
@@ -7736,21 +8579,6 @@ onBeforeUnmount(() => {
             </div>
             <label class="pref-row" style="margin-top:6px"><input type="checkbox" v-model="desktopStyle.next" @input="syncDesktopStyle" /> {{ t('prefs.desktopNext') }}</label>
           </template>
-        </div>
-
-        <div class="s-sec" data-group="win" data-sec="win-child">
-          <div class="s-h">{{ t('prefs.childWins') }}</div>
-          <label class="pref-row">
-            <input
-              type="checkbox"
-              v-model="helpAutoOpen"
-              data-field="helpAuto"
-              :disabled="safeMode || configBusy"
-              @change="saveHelpAuto"
-            />
-            {{ t('prefs.helpAuto') }}
-          </label>
-          <p class="faint tiny">{{ t('prefs.helpAutoNote') }}</p>
         </div>
 
         <!-- 启动配置：外置 config.json。选项里改会立刻写盘；手改文件则重启生效。 -->
@@ -7925,6 +8753,24 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </div>
+
+  <TextContextMenu />
+
+  <!-- 破坏性确认：遮罩很淡，选项面板要一直看得见 —— 用户得确认自己没被「踢出」设置页 -->
+  <PurgeDialog
+    v-if="purgeView"
+    :title="purgeView.title"
+    :warn="purgeView.warn"
+    :warn-tone="purgeView.warnTone"
+    :reasons="purgeView.reasons"
+    :note="purgeView.note"
+    :meme="purgeView.meme"
+    :ok="purgeView.ok"
+    :busy="purgeBusy"
+    :error="purgeError"
+    @confirm="doPurge"
+    @cancel="closePurge"
+  />
 
   <!-- ⓘ 的说明气泡：挂在 body 上，`.detail` 的 overflow 与左侧树的层叠都管不到它。
        位置由 openMeterTip 现算（fixed），开合由 v-if 控制 —— 没有过渡，悬停立刻出现。
@@ -8195,6 +9041,30 @@ body.resizing .vsplit::after { opacity: 0.9; }
   padding: 10px var(--side-inset-r) 4px var(--side-inset-l);
   font-size: calc(10px * var(--pf, 1)); letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--text-faint);
+}
+/*
+ * 英文的侧边导航改 Title Case（每个词首字母大写，像 "Attention Is All You Need"）。
+ *
+ * 原来 `.side-h` 整段 uppercase（FILE / SEARCH / WATCH FOLDERS…），读起来像标签；
+ * 用户 2026-12-12 要的是论文标题那种形态，于是英文下把分组名与子项一起改成 capitalize。
+ *
+ * `capitalize` 只把每个词的**第一个字符**变大写、其余原样 ——
+ * 所以 MP3 / FLAC / SQLite 这类大小写敏感的写法不会被改坏；
+ * 中文与日文没有大小写，这条对它们空转（不必再套语言判断，写了只是把意图写明）。
+ * `.side-name`（用户起的播放列表名）刻意不在列：用户数据不归样式管。
+ */
+:root[lang^="en"] .side-h,
+:root[lang^="en"] .side-label {
+  text-transform: capitalize;
+}
+/*
+ * 豁免：含文件名的标签不能 capitalize。
+ * `capitalize` 按「词」切，Chrome 把 `.` 也当词界 → "config.json" 会变成 "Config.Json"，
+ * 那是文件名，不是散文。这条按 `data-pref` 精确点名，别扩散成「含点的都豁免」——
+ * 以后有新的含文件名的项，照这条加一行就是了。
+ */
+:root[lang^="en"] .s-nav [data-pref="win-config"] .side-label {
+  text-transform: none;
 }
 /* 标题整行是折叠开关。造型照 Obsidian：chevron 在文字左侧 */
 .side-toggle {
@@ -8515,6 +9385,12 @@ html[data-side-weight="solid"] .side-row:hover { color: var(--text); }
 .d-head .d-kv-v { position: relative; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .d-head .alias-line { margin-top: 2px; }
 .d-album-no .edit-input { width: 58px; height: 18px; padding: 0 4px; font-size: calc(11px * var(--pf, 1)); }
+.d-movement-no .edit-input { width: 58px; height: 18px; padding: 0 4px; font-size: calc(11px * var(--pf, 1)); }
+/* 所属作品：作品标题可能比专辑名长，补全框封在 320px 以内，别把详情栏撑开 */
+.work-sug { min-width: 200px; max-width: 320px; }
+.work-sug li { display: block; }
+/* 乐章序号与标题里手写的「第X乐章」对不上时：橙色警示（沿用项目已有的 --warn） */
+.d-movement-no .editable.warn { color: var(--warn); }
 
 /* 封面：缩略图 + 占位 */
 /* ---- 音源与录音版本 ----
@@ -8911,7 +9787,41 @@ html[lang='en'] .k::after { content: ': '; }
 /* 破坏性动作：红字，别和上面的普通项长得一样 */
 .ctx-item.danger { color: var(--warn); }
 .ctx-item.danger:hover { background: var(--surface-2); }
-.ctx-tick { width: 10px; flex: none; color: var(--accent); font-size: calc(10px * var(--pf, 1)); }
+.ctx-tick {
+  width: 11px; height: 11px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--accent); font-size: calc(10px * var(--pf, 1)); line-height: 1;
+}
+/* 详情菜单的勾选槽放大一点：半选的三态复选框（方框套方块）才有足够占位，
+   和同一列的 ✓ 看起来是一个量级。SVG 画，避免 1px 边框在缩放下发虚、显矮。 */
+.detail-menu .ctx-tick {
+  width: calc(14px * var(--pf, 1));
+  height: calc(14px * var(--pf, 1));
+  font-size: calc(12px * var(--pf, 1));
+}
+.ctx-box { display: inline-flex; }
+.ctx-box svg {
+  display: block;
+  width: calc(14px * var(--pf, 1));
+  height: calc(14px * var(--pf, 1));
+}
+.ctx-label { flex: 1 1 auto; min-width: 0; white-space: nowrap; }
+.ctx-arrow {
+  margin-left: auto; flex: none; padding-left: 12px;
+  color: var(--text-faint); font-size: calc(12px * var(--pf, 1)); line-height: 1;
+}
+.ctx-row:hover > .ctx-item .ctx-arrow { color: var(--accent); }
+/* 模块子菜单：挂在父项那一行里，鼠标挪进子菜单不经过别处，不容易闪断 */
+.ctx-row { position: relative; }
+.ctx-sub {
+  position: absolute; min-width: 176px; padding: 4px;
+  max-height: calc(100vh - 16px); overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--line-strong);
+  border-radius: 4px; box-shadow: var(--shadow);
+  z-index: 1;
+}
+.ctx-sub.left { right: calc(100% - 1px); }
+.ctx-sub.right { left: calc(100% - 1px); }
 .ctx-sep { height: 1px; margin: 4px 2px; background: var(--line); }
 
 /* 曲目行菜单：比模块菜单宽一点，因为「从「某某列表」移出」会把列表名带进来 */
@@ -9012,6 +9922,7 @@ html[lang='en'] .k::after { content: ': '; }
 /* 设置面板：左边一棵和主侧栏同一套缩进的树 + 右边滚动区。
    左内边距必须是 0。树的位置只认 --side-inset-l / -r；
    弹窗原来的 16px 会再垫一层，选项树就比主侧栏更靠里。标题自己留那 16px。 */
+/* 固定 760：2026-12-18 用户觉得按语言撑开反而丑，改回固定宽、放不下就用省略号 */
 .settings { width: 760px; max-width: calc(100vw - 48px); overflow: hidden; padding-left: 0; }
 .settings > .s-head { padding-left: 16px; }
 /* ---- 标题模板预设：名字 + 作用域 + 一行高亮模板；编辑器在下方 ----
@@ -9459,12 +10370,23 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
   font-size: calc(12px * var(--pf, 1));
   line-height: 1.3;
 }
-.drop-radio input[type="radio"] {
+/*
+ * 单选按钮：**全局只有这一套**（原来是 `.drop-radio` 私有，选项页的「音频导入」
+ * 因此露着 Chromium 默认蓝 —— 2026-12-13 用户指出）。
+ *
+ * 和复选框同一个思路：`appearance: none` 之后自己画。为什么不用 `accent-color`：
+ * 它只改「点」的颜色，外圈边框、圆角、底色仍是系统画的，深色底下依旧是那个系统蓝。
+ *
+ * 尺寸 14px / 内点 6px 是从拖放弹窗那套原样搬过来的，别在两处各调一个值 ——
+ * 一旦分叉，同一个界面里会出现两种大小的单选框。
+ */
+input[type="radio"] {
   appearance: none;
   -webkit-appearance: none;
   width: 14px;
   height: 14px;
   margin: 0;
+  /* tokens.css 给所有 input 设了 padding（文本框用的），不清掉会被顶大 */
   padding: 0;
   flex: none;
   border-radius: 50%;
@@ -9472,21 +10394,21 @@ html[data-side-weight="solid"] .s-nav .side-h.here { color: var(--text); }
   background: transparent;
   display: grid;
   place-content: center;
+  cursor: pointer;
 }
-.drop-radio input[type="radio"]::after {
+input[type="radio"]::after {
   content: '';
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: transparent;
 }
-.drop-radio input[type="radio"]:checked {
-  border-color: var(--accent);
-}
-.drop-radio input[type="radio"]:checked::after { background: var(--accent); }
+input[type="radio"]:checked { border-color: var(--accent); }
+input[type="radio"]:checked::after { background: var(--accent); }
 /* 下面的非 scoped 样式才藏得住 #slim-layer */
-.drop-radio input[type="radio"]:focus-visible {
+input[type="radio"]:focus-visible {
   box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.35);
+  outline: none;
 }
 </style>
 

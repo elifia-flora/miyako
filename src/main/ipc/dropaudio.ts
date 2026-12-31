@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { nativeImage } from 'electron';
 import { probeAudioInfo } from '../../shared/audiofile.js';
-import { readAudioTags } from '../../shared/audiotags.js';
 import {
   classifyDroppedPaths,
   planAudioImport,
@@ -180,7 +179,12 @@ export async function importDroppedAudio(
     failed: 0,
   };
 
-  const items: { path: string; hash: string | null; title: string; dupTitle: string | null }[] = [];
+  const items: {
+    path: string;
+    hash: string | null;
+    title: string;
+    dupTitle: string | null;
+  }[] = [];
   for (const raw of split.audio) {
     const abs = path.resolve(String(raw));
     let hash: string | null = null;
@@ -196,7 +200,8 @@ export async function importDroppedAudio(
     items.push({
       path: abs,
       hash,
-      title: titleForFile(abs, untitled),
+      // 标题一律照搬文件名（去扩展名）；标签里的信息只在「音频元数据」里给人核对，不自动填档案。
+      title: titleFromAudioPath(abs, untitled),
       dupTitle: hit?.title ?? null,
     });
   }
@@ -207,7 +212,10 @@ export async function importDroppedAudio(
   for (const group of plan.groups) {
     let track: { id: string; title: string } | null = null;
     try {
-      track = createTrack(ctx, { title: group.title || untitled || undefined });
+      // 只写文件名标题。艺术家 / 专辑 / 作曲 / 年份都不从标签自动套用，留给用户核对后手填。
+      track = createTrack(ctx, {
+        title: group.title || untitled || undefined,
+      });
     } catch (err) {
       result.failed += group.files.length;
       console.error('[drop] 建作品失败：', group.title, err);
@@ -261,21 +269,6 @@ function asPolicy(v: unknown): MediaPolicy {
 function asPaths(v: unknown): string[] {
   if (!Array.isArray(v)) return [];
   return v.map((p) => String(p ?? '').trim()).filter(Boolean);
-}
-
-/** 标签里的标题优先，没有就用文件名。读不到标签不算失败。 */
-function titleForFile(abs: string, untitled: string): string {
-  const fallback = titleFromAudioPath(abs, untitled);
-  try {
-    const head = readHead(abs);
-    const info = probeAudioInfo(head, fileSizeOf(abs));
-    const tags = readAudioTags([head], info?.format ?? null);
-    const tagged = String(tags?.standard?.title ?? '').replace(/\0/g, '').trim();
-    if (tagged) return tagged;
-  } catch {
-    /* 标签不是登记的前提 */
-  }
-  return fallback;
 }
 
 function describeAudio(abs: string) {
@@ -337,7 +330,7 @@ export async function previewDrop(ctx: Ctx, paths: unknown) {
     audio.push({
       path: abs,
       name: path.basename(abs),
-      title: titleForFile(abs, ''),
+      title: titleFromAudioPath(abs, ''),
       dupTitle: hit?.title ?? null,
       ...describeAudio(abs),
     });

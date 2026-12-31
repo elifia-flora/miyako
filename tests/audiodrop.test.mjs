@@ -44,6 +44,15 @@ test('曲名去掉扩展名，空名才用后备', () => {
   assert.equal(titleFromAudioPath('', '未命名作品'), '未命名作品');
 });
 
+test('导入标题照搬文件名：不解析 ARTIST - TITLE，也不从标签改写', () => {
+  assert.equal(
+    titleFromAudioPath('D:\\音乐\\北村友香 - Darkeater Midir.flac'),
+    '北村友香 - Darkeater Midir'
+  );
+  assert.equal(titleFromAudioPath('D:/音乐/Track.Name (Live).mp3'), 'Track.Name (Live)');
+  assert.equal(titleFromAudioPath('D:/音乐/只有曲名.wav'), '只有曲名');
+});
+
 test('拖入列表：非音频分开，同一路径只留一份', () => {
   const { audio, rejected } = splitDroppedPaths(
     ['C:/a/one.flac', 'C:/a/cover.png', 'c:/a/one.FLAC', 'C:/a/two.mp3', 'C:/b/note.txt'],

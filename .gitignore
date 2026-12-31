@@ -39,6 +39,9 @@ err.log
 *.lnk
 # SQLite 的临时日志
 data/atlas.db-journal
+data/.seed-index
+data/.json-v4
+data/.roots-migrated
 
 # ---- 公开发布前划的界（2026-11-23）----
 # 第三方素材与作者自己的曲库不进公开仓库：版权归各自权利人 / 属于个人数据。
@@ -47,9 +50,9 @@ data/atlas.db-journal
 # 下面逐个放行「要随安装包发布的那几条」；.archive/ 永远不带。
 # 模板文件名里的 } 必须写成 [}]。裸 } 不是合法的通配，全仓库搜索会直接报错、什么都读不到。
 data/tracks/*
-!data/tracks/%Composer[}] - %form[}] %Number of the form[}] in %Key[}], %Opus Number[}] (mwgqq146-xezlas1v0k).json
-!data/tracks/%Composer[}] - %form[}] %Number of the form[}] in %Key[}], %Opus Number[}].json
-!data/tracks/%Movement Number[}] %Sub-Type[}] - %Tempo Term[}] (mwesfdk7-ranwff17we).json
+!data/tracks/%{Composer[}] - %{form[}] %{Number of the form[}] in %{Key[}], %{Opus Number[}] (mweqiqjq-1itdx4iq9t).json
+!data/tracks/%{Composer[}] - %{form[}] %{Number of the form[}] in %{Key[}], %{Opus Number[}].json
+!data/tracks/%{Movement Number[}] %{Sub-Type[}] - %{Tempo Term[}].json
 !data/tracks/The deepest nightmare of Sibyl.json
 !data/tracks/おとなの掟.json
 !data/tracks/未命名作品 (mwsx1sa7-4d9a7a14b8).json
@@ -90,6 +93,8 @@ NVIDIA Corporation/
 
 # 打包产物（electron-builder）：安装包几十 MB，不进仓库；发布走 GitHub Release
 dist/
-/docs/PACKAGING.md
 
 .obsidian/workspace.json
+
+# 打包前生成的「发布用数据」（剥过本机路径，别提交）
+build/release-data/

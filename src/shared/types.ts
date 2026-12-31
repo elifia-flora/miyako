@@ -22,8 +22,15 @@ export interface TrackRow {
   performer: string | null;
   /** 所属专辑。数据库里一直有这一列，之前没接到界面上 */
   album: string | null;
+  /**
+   * 单曲的音质保留策略。`null` = 跟随全局（config.json 的 audioImport.policy）。
+   * 只影响「同名不同格式」的导入，不影响已有文件。
+   */
+  audioPolicy: 'all' | 'highest' | null;
   /** 在这张专辑里是第几首（1 起）。专辑名是自由文本，序号是它内部的顺序 */
   albumTrackNo: number | null;
+  /** 乐章序号（1 起，可编辑）。只对乐章有意义；排序按它升序，同号再按添加顺序 */
+  movementNo: number | null;
   genre: string | null;
   period: string | null;
   /** 体裁：词表 id（symphony）。列表里的标题模板要用，所以轻量行也带上 */
@@ -71,6 +78,8 @@ export interface TrackRow {
 export interface MovementRow {
   id: string;
   parentId: string | null;
+  /** 乐章序号（1 起）；详情里可改，列表子行按它升序 */
+  movementNo: number | null;
   title: string;
   titleLang: string | null;
   aliases: string[];
@@ -85,6 +94,23 @@ export interface MovementRow {
   subType: string | null;
   tempoTerm: string | null;
   progress: string | null;
+}
+
+/**
+ * 「所属作品」补全与显示用的轻量作品条目。
+ * title 仍是档案里的原文（可能带 `%{…}` 模板）；渲染层用 displayTitleOf 展开后再给人看。
+ */
+export interface WorkOption {
+  id: string;
+  title: string;
+  titleLang: string | null;
+  composer: string | null;
+  compositionType: string | null;
+  formNumber: string | null;
+  opusNumber: string | null;
+  subType: string | null;
+  tempoTerm: string | null;
+  keys: string[];
 }
 
 export interface TagRef {
@@ -360,6 +386,13 @@ export interface TrackDetail extends TrackRow {
  */
 export interface TrackPatch {
   title?: string;
+  /**
+   * 所属作品 id：给乐章改挂到另一部作品下。目标必须是顶层曲目（自己不能再是乐章），
+   * 且不能是自己；传空 / 无效目标时主进程忽略。改挂不改乐章序号。
+   */
+  parentId?: string | null;
+  /** 乐章序号（1 起）；null 表示清空 */
+  movementNo?: number | null;
   /** 所属专辑 */
   album?: string | null;
   /** 在这张专辑里是第几首（1 起）；null 表示清空 */
@@ -705,6 +738,21 @@ export interface MonitorConfig {
   dirs: MonitorDirConfig[];
 }
 
+/**
+ * 媒体路径根：录音版本「相对路径」的基准目录。
+ *
+ * 音频散落在多个盘时，每个根配一次；JSON 里存 `{ kind: 'root', root: id, rel }`，
+ * 换机器后把根指到新位置，所有引用一起复活（见 shared/recording-ref.js）。
+ */
+export interface LibraryRoot {
+  /** 稳定 id，JSON 引用只认它；改路径不影响引用 */
+  id: string;
+  /** 界面上给人看的名字，可空 */
+  label: string;
+  /** 绝对路径 */
+  path: string;
+}
+
 /** 监控目录的一个对外状态。绿=监控中；橙=暂停/等待/扫描中；红=目录没了/没权限/失败 */
 export type MonitorStatus = 'watching' | 'paused' | 'waiting' | 'scanning' | 'missing' | 'denied' | 'failed';
 
@@ -785,6 +833,19 @@ export interface AppConfig {
   scrollbar: ScrollbarConfig;
   /** 被监控的目录。文件里没有这一段就是空表 */
   monitor: MonitorConfig;
+  /** 媒体路径根：录音版本相对路径的基准。文件里没有这一段就是空表（全部退绝对路径） */
+  libraryRoots: LibraryRoot[];
+  /** 音频导入：同名不同格式怎么处理。文件里没有这一段时按 all（全存） */
+  audioImport: AudioImportConfig;
+}
+
+/**
+ * 同名不同格式（`x.flac` + `x.mp3`）的默认处理方式。
+ * 单首可以从 `track.audio_policy` 覆盖，NULL 表示跟随这里。
+ */
+export interface AudioImportConfig {
+  /** all = 都登记，最好的作主音质；highest = 只登记最好的那一份 */
+  policy: 'all' | 'highest';
 }
 
 export interface AppConfigSnapshot extends AppConfig {
@@ -806,6 +867,10 @@ export interface AppConfigPatch {
    * 界面每次交上来的是完整清单。
    */
   monitor?: MonitorConfig;
+  /** 整段替换，理由同上：少一个根就是用户要删它 */
+  libraryRoots?: LibraryRoot[];
+  /** 只改 policy；其余字段不动 */
+  audioImport?: Partial<AudioImportConfig>;
 }
 
 export interface Api {
@@ -883,7 +948,9 @@ export interface Api {
     get(id: string): Promise<TrackDetail | null>;
     upsert(patch: Record<string, unknown>): Promise<string>;
     /** 登记作品：建空曲目 + 空分析档案。parentId 非空时登记为某作品的乐章子项 */
-    create(patch?: { title?: string; parentId?: string }): Promise<{ id: string; analysisId: string; title: string }>;
+    create(patch?: { title?: string; parentId?: string; movementNo?: number }): Promise<{ id: string; analysisId: string; title: string }>;
+    /** 「所属作品」字段的补全候选：所有顶层作品 / 独立曲目（不含乐章子项） */
+    works(): Promise<WorkOption[]>;
     rename(id: string, title: string): Promise<{ id: string; title: string } | null>;
     /** 详情面板双击编辑：返回改完的整条详情，渲染层直接替换，不必再 get 一次 */
     update(id: string, patch: TrackPatch): Promise<TrackDetail | null>;

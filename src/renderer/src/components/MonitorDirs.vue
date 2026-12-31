@@ -18,10 +18,16 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { parseIntervalMin } from '@shared/monitor.js';
 import { t } from '../i18n';
+import CopyPath from './CopyPath.vue';
+import { showDir } from '../paths';
 
 const api = (window as any).api;
 
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{
+  close: [];
+  /** 合并了同名组：曲目数量和列表都变了，父级要重新拉一次 */
+  changed: [];
+}>();
 
 const snap = ref<any>(null);
 const err = ref('');
@@ -181,9 +187,80 @@ function dupLabel(dup: any, action: string) {
 
 const dupTotal = computed(() => snap.value?.duplicates?.length ?? 0);
 
+/* ------------------------------------------------------------------ */
+/* 同名不同格式：存量里还是两条独立作品的那些组                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 这个列表**只读**，合并要靠用户点。
+ *
+ * 自动合并会软删一条作品 —— 虽然可恢复，但那是用户数据，至少该先看见
+ * 「哪两条会并成一条」。所以只列出来，点了才做。
+ */
+const pairs = ref<any[]>([]);
+const pairBusy = ref(false);
+const pairNote = ref('');
+
+async function loadPairs() {
+  try {
+    pairs.value = (await api.audio.pairs()) ?? [];
+  } catch (e) {
+    // 读不出来不该拦住整个监控页：其它功能照常
+    console.warn('[monitor] 读取同名组失败', e);
+    pairs.value = [];
+  }
+}
+
+async function mergePair(p: any) {
+  if (pairBusy.value) return;
+  pairBusy.value = true;
+  pairNote.value = '';
+  try {
+    const r = await api.audio.mergePair(p.keep.id, p.drop.id);
+    if (r?.ok) {
+      await loadPairs();
+      emit('changed');
+    } else if (r?.reason === 'hasData') {
+      pairNote.value = t('mon.pairSkipData', { n: 1 });
+    } else {
+      pairNote.value = t('mon.pairFailed', { name: p.drop.title });
+    }
+  } catch {
+    pairNote.value = t('mon.pairFailed', { name: p.drop.title });
+  } finally {
+    pairBusy.value = false;
+  }
+}
+
+/** 全部合并：一组一组来，带分析/标签的那组会跳过并计入结果 */
+async function mergeAllPairs() {
+  if (pairBusy.value || !pairs.value.length) return;
+  pairBusy.value = true;
+  pairNote.value = '';
+  let ok = 0;
+  let skipped = 0;
+  const queue = [...pairs.value];
+  try {
+    for (const p of queue) {
+      const r = await api.audio.mergePair(p.keep.id, p.drop.id).catch(() => null);
+      if (r?.ok) ok++;
+      else skipped++;
+    }
+    await loadPairs();
+    if (ok) emit('changed');
+    const parts: string[] = [];
+    if (ok) parts.push(t('mon.pairMerged', { n: ok }));
+    if (skipped) parts.push(t('mon.pairSkipData', { n: skipped }));
+    pairNote.value = parts.join(' · ');
+  } finally {
+    pairBusy.value = false;
+  }
+}
+
 onMounted(() => {
   offChanged = api.monitor.onChanged((s: any) => apply(s));
   void refresh();
+  void loadPairs();
 });
 onBeforeUnmount(() => offChanged?.());
 </script>
@@ -232,7 +309,16 @@ onBeforeUnmount(() => offChanged?.());
               <div class="md-main">
                 <span class="md-dot" :class="`tone-${d.tone}`" />
                 <span class="md-status" :class="`tone-${d.tone}`">{{ statusText(d) }}</span>
-                <span class="md-path-text" :title="d.path">{{ d.path }}</span>
+                <CopyPath class="md-path-text" :path="d.path" kind="dir" />
+                <!-- 只读徽标：告诉用户这行目录有没有媒体路径根。不给开关，见 roots.ts 的说明 -->
+                <span
+                  v-if="d.root"
+                  class="md-root"
+                  :class="{ dead: !d.root.exists }"
+                  :title="d.root.exists ? t('mon.rootHint', { path: showDir(d.root.path) }) : t('mon.rootDeadHint')"
+                  >{{ d.root.exists ? t('mon.rootBadge') : t('mon.rootDead') }}</span
+                >
+                <span v-else class="md-root dead" :title="t('mon.rootLocalHint')">{{ t('mon.rootLocal') }}</span>
                 <span class="md-acts">
                   <button class="chip" :disabled="busy" @click="toggle(d)">
                     {{ d.enabled ? t('mon.pause') : t('mon.resume') }}
@@ -282,7 +368,7 @@ onBeforeUnmount(() => offChanged?.());
               <p class="faint tiny md-dups-explain">{{ t('mon.dupExplain') }}</p>
               <div v-for="dup in snap.duplicates" :key="dup.key" class="md-dup">
                 <div class="md-dup-main">
-                  <span class="md-dup-path" :title="dup.path">{{ dup.path }}</span>
+                  <CopyPath class="md-dup-path" :path="dup.path" kind="file" />
                   <span class="md-dup-of">{{ t('mon.dupOf', { title: dup.existingTitle }) }}</span>
                 </div>
                 <!-- 它刚被建成哪件作品：四条动作都是「对这份登记」下手，得先让人看见它叫什么 -->
@@ -297,6 +383,40 @@ onBeforeUnmount(() => offChanged?.());
                     {{ dupLabel(dup, 'delete') }}
                   </button>
                 </div>
+              </div>
+            </template>
+          </div>
+
+          <!-- 同名不同格式：存量里还分成两条作品的组。
+               和「重复文件」同一档：都是「库里多了一条」，动作也都是对登记下手，不动文件。 -->
+          <div class="md-dups">
+            <div class="md-dups-head">
+              <span class="md-dups-title" :class="{ on: pairs.length }">{{ t('mon.pairsTitle') }}</span>
+              <span v-if="pairs.length" class="md-dups-count">{{ pairs.length }}</span>
+            </div>
+            <p v-if="!pairs.length" class="faint tiny md-dups-empty">{{ t('mon.pairNone') }}</p>
+            <template v-else>
+              <p class="faint tiny md-dups-explain">{{ t('mon.pairsNote') }}</p>
+              <div v-for="p in pairs" :key="p.key" class="md-dup">
+                <div class="md-dup-main">
+                  <span class="md-dup-tag">{{ t('mon.pairKeeps') }}</span>
+                  <CopyPath class="md-dup-path" :path="p.keep.filePath" kind="file" />
+                  <span class="md-dup-of">{{ String(p.keep.format ?? '').toUpperCase() }}</span>
+                </div>
+                <div class="md-dup-main">
+                  <span class="md-dup-tag drop">{{ t('mon.pairDrops') }}</span>
+                  <CopyPath class="md-dup-path" :path="p.drop.filePath" kind="file" />
+                  <span class="md-dup-of">{{ String(p.drop.format ?? '').toUpperCase() }}</span>
+                </div>
+                <div class="md-dup-acts">
+                  <button class="chip" :disabled="pairBusy" @click="mergePair(p)">{{ t('mon.pairMerge') }}</button>
+                </div>
+              </div>
+              <div class="md-dup-acts" style="margin-top: 6px">
+                <button class="chip primary" :disabled="pairBusy" @click="mergeAllPairs">
+                  {{ t('mon.pairMergeAll') }}
+                </button>
+                <span v-if="pairNote" class="faint tiny">{{ pairNote }}</span>
               </div>
             </template>
           </div>
@@ -462,6 +582,24 @@ onBeforeUnmount(() => offChanged?.());
   font-size: 11.5px;
   font-weight: 500;
 }
+/* 媒体路径根徽标：正常是中性色，失效/仅本机用警告色。只读，不接受点击 */
+.md-root {
+  flex: none;
+  padding: 0 5px;
+  height: 15px;
+  line-height: 15px;
+  font-size: calc(9.5px * var(--pf, 1));
+  color: var(--accent);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  white-space: nowrap;
+  user-select: none;
+}
+.md-root.dead {
+  color: var(--warn);
+  border-color: var(--warn);
+}
 .md-path-text {
   flex: 1;
   min-width: 0;
@@ -550,6 +688,23 @@ onBeforeUnmount(() => offChanged?.());
   align-items: baseline;
   gap: 8px;
 }
+/* 「保留 / 并入」的标签：比路径小一档，读起来是「这两行是一对」而不是两条独立记录 */
+.md-dup-tag {
+  flex: none;
+  min-width: 28px;
+  padding: 0 4px;
+  font-size: calc(9.5px * var(--pf, 1));
+  line-height: 14px;
+  text-align: center;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+}
+.md-dup-tag.drop {
+  color: var(--text-dim);
+  border-color: var(--line);
+}
+
 .md-dups-title {
   font-size: 11.5px;
   font-weight: 500;

@@ -29,8 +29,13 @@ export function templateDataOf(row: any, locale: string, movementNumber?: number
   };
 }
 
-/** 优先用标题里自己写的序号；标题已经是模板（认不出）时退回列表位置 */
+/**
+ * 乐章序号：优先用详情里显式填的 `movementNo`；老数据没这个值才退回
+ * 「标题里自己写的序数」→「在母作品下的位置」。模板补全、列表子行、详情标题共用。
+ */
 export function movementOrdinalOf(row: any, index: number): number {
+  const n = Number(row?.movementNo);
+  if (Number.isFinite(n) && n > 0) return Math.round(n);
   return parseMovementOrdinal(row?.title) || index + 1;
 }
 

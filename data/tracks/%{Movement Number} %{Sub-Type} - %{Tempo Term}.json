@@ -1,30 +1,30 @@
 {
-  "schemaVersion": 3,
-  "uuid": "tr-mwgqq146-xezlas1v0k",
-  "parentId": null,
+  "schemaVersion": 4,
+  "uuid": "tr-mwesfdk7-ranwff17we",
+  "parentId": "tr-mweqiqjq-1itdx4iq9t",
   "title": {
-    "original": "%Composer} - %form} %Number of the form} in %Key}, %Opus Number}",
+    "original": "%{Movement Number} %{Sub-Type} - %{Tempo Term}",
     "lang": null,
     "subtitle": null,
     "aliases": []
   },
   "basic": {
-    "meter": null,
+    "meter": "4/4",
     "meterNote": null,
-    "bpm": null,
+    "bpm": 120,
     "tempoUnit": null,
     "tempoChange": false,
     "description": null,
     "formNumber": null,
     "opusNumber": null,
-    "subType": null,
-    "tempoTerm": null
+    "subType": "menuett",
+    "tempoTerm": "小快板"
   },
   "period": null,
   "genre": null,
-  "progress": "raw",
+  "progress": null,
   "compositionType": null,
-  "form": null,
+  "form": "compound-ternary",
   "album": null,
   "credits": null,
   "links": null,
@@ -43,14 +43,7 @@
     "sections": [],
     "keys": []
   },
-  "events": [
-    {
-      "lane": "note",
-      "tick": 3840,
-      "durTicks": 1920,
-      "text": "我很喜欢这个",
-      "confidence": "confirmed"
-    }
-  ],
+  "recordings": [],
+  "events": [],
   "extra": {}
 }

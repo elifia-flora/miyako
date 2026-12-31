@@ -17,6 +17,8 @@ import sql011 from './migrations/011_movement_parent.sql?raw';
 import sql012 from './migrations/012_recording_variant.sql?raw';
 import sql013 from './migrations/013_recording_hash.sql?raw';
 import sql014 from './migrations/014_recording_media.sql?raw';
+import sql015 from './migrations/015_track_audio_policy.sql?raw';
+import sql016 from './migrations/016_movement_no.sql?raw';
 
 const MIGRATIONS: { version: number; name: string; sql: string }[] = [
   { version: 1, name: '001_init', sql: sql001 },
@@ -33,6 +35,8 @@ const MIGRATIONS: { version: number; name: string; sql: string }[] = [
   { version: 12, name: '012_recording_variant', sql: sql012 },
   { version: 13, name: '013_recording_hash', sql: sql013 },
   { version: 14, name: '014_recording_media', sql: sql014 },
+  { version: 15, name: '015_track_audio_policy', sql: sql015 },
+  { version: 16, name: '016_movement_no', sql: sql016 },
 ];
 
 export interface DbHandle {
