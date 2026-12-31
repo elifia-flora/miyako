@@ -5,7 +5,7 @@
  * `i18n.zh-TW.js`（台灣）+ `i18n.zh-HK.patch.js`（香港差异表）合成。
  * 改文案去改台湾那份；只有港式用词不同才往差异表里加一条。
  *
- * 生成出来是**完整**的 1446 条，不是「覆盖层」：
+ * 生成出来是**完整**的 1448 条，不是「覆盖层」：
  * 运行时不做缺键回落，就不会出现港台混排。
  */
 export const ZH_HK = {
@@ -331,9 +331,11 @@ export const ZH_HK = {
   'detail.editTitle': '雙擊編輯曲名',
   'detail.editSubtitle': '雙擊編輯附注',
   'detail.subtitleEmpty': '雙擊此處編輯附註',
+  'detail.subtitlePh': '請輸入附註內容',
   'detail.editAliases': '雙擊編輯別名（用 / 分隔）',
   'detail.editMoods': '雙擊編輯情緒（逗號分隔，可從詞彙表裏挑）',
   'detail.moodsEmpty': '雙擊此處編輯情緒標籤（多個標籤請以逗號分隔）',
+  'detail.moodsPh': '請輸入情緒標籤，可從詞彙表裏挑選，也可輸入自訂內容，多個標籤請以逗號分隔',
   'detail.editMeter': '雙擊編輯拍號（如 4/4；留空 = 未標注）',
   'detail.editBpm': '雙擊編輯速度（留空 = 未標注）',
   'detail.editKeys': '雙擊編輯調性鏈（用 → 分隔）',

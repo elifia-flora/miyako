@@ -62,19 +62,21 @@ function fieldOrder(fieldId: string) {
       :class="{ empty: !detail.subtitle }"
       :style="{ order: fieldOrder('subtitle') }"
     >
-      <input
-        v-if="editField === 'subtitle'"
-        ref="editInputEl"
-        v-model="editDraft"
-        class="edit-input"
-        :placeholder="t('detail.editSubtitle')"
-        :disabled="editSaving"
-        @dblclick.stop
-        @keydown.stop
-        @keydown.enter.prevent="commitOnEnter"
-        @keydown.esc.prevent="cancelEdit"
-        @blur="commitOnBlur"
-      />
+      <span v-if="editField === 'subtitle'" class="edit-box">
+        <input
+          ref="editInputEl"
+          v-model="editDraft"
+          class="edit-input has-ph"
+          :placeholder="t('detail.subtitlePh')"
+          :disabled="editSaving"
+          @dblclick.stop
+          @keydown.stop
+          @keydown.enter.prevent="commitOnEnter"
+          @keydown.esc.prevent="cancelEdit"
+          @blur="commitOnBlur"
+        />
+        <span v-if="!editDraft" class="edit-ph" aria-hidden="true">{{ t('detail.subtitlePh') }}</span>
+      </span>
       <span
         v-else
         class="editable"
@@ -316,19 +318,21 @@ function fieldOrder(fieldId: string) {
       :style="{ order: fieldOrder('moods') }"
       @dblclick.stop="startEdit('moods')"
     >
-      <input
-        v-if="editField === 'moods'"
-        ref="editInputEl"
-        v-model="editDraft"
-        class="edit-input"
-        :placeholder="t('detail.editMoods')"
-        :disabled="editSaving"
-        @dblclick.stop
-        @keydown.stop
-        @keydown="onFieldKey"
-        @input="onFieldInput"
-        @blur="commitOnBlur"
-      />
+      <span v-if="editField === 'moods'" class="edit-box">
+        <input
+          ref="editInputEl"
+          v-model="editDraft"
+          class="edit-input has-ph"
+          :placeholder="t('detail.moodsPh')"
+          :disabled="editSaving"
+          @dblclick.stop
+          @keydown.stop
+          @keydown="onFieldKey"
+          @input="onFieldInput"
+          @blur="commitOnBlur"
+        />
+        <span v-if="!editDraft" class="edit-ph" aria-hidden="true">{{ t('detail.moodsPh') }}</span>
+      </span>
       <ul v-if="editField === 'moods' && fieldSugOpen" class="field-sug">
         <li
           v-for="(s, i) in fieldSug"
@@ -370,6 +374,13 @@ function fieldOrder(fieldId: string) {
   color: var(--text-dim);
   line-height: 1.45;
 }
+/* 空占位单行显示，面板不够宽时末尾省略号 */
+.subtitle.empty .editable {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .basic-meta p { margin: 0; font-size: calc(11px * var(--pf, 1)); }
 /* 标题下这几行都是「键：值」。键用同一档暗色（--text-faint） */
 .d-kv {
@@ -406,9 +417,26 @@ html[lang='en'] .k::after { content: ': '; }
   border: 1px solid var(--accent); border-radius: 2px;
   padding: 1px 4px; outline: none;
 }
+/* 聚焦的输入框原生 placeholder 不会出省略号：原生那层藏掉，改用覆盖层单行省略 */
+.edit-box { position: relative; display: block; min-width: 0; }
+.edit-input.has-ph::placeholder { color: transparent; }
+.edit-ph {
+  position: absolute; left: 5px; right: 5px; top: 50%; transform: translateY(-50%);
+  font-size: calc(11px * var(--pf, 1)); line-height: 1.45;
+  color: #757575;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  pointer-events: none;
+}
 .moods { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; position: relative; }
-.moods > .edit-input { flex: 1 1 auto; width: auto; }
-.moods.empty .editable { font-size: calc(11px * var(--pf, 1)); }
+.moods > .edit-box, .moods > .edit-input { flex: 1 1 auto; width: auto; min-width: 0; }
+.moods.empty .editable {
+  font-size: calc(11px * var(--pf, 1));
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .mood {
   font-size: calc(10px * var(--pf, 1)); color: var(--text-dim);
   border: 1px solid var(--line); border-radius: 9px;
