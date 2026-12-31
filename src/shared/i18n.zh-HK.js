@@ -5,7 +5,7 @@
  * `i18n.zh-TW.js`（台灣）+ `i18n.zh-HK.patch.js`（香港差异表）合成。
  * 改文案去改台湾那份；只有港式用词不同才往差异表里加一条。
  *
- * 生成出来是**完整**的 1433 条，不是「覆盖层」：
+ * 生成出来是**完整**的 1446 条，不是「覆盖层」：
  * 运行时不做缺键回落，就不会出现港台混排。
  */
 export const ZH_HK = {
@@ -227,6 +227,7 @@ export const ZH_HK = {
   'detail.meterBpm': '拍號 / 速度',
   'detail.meterOnly': '拍號',
   'detail.bpmOnly': '速度',
+  'detail.bpmMeter': '速度 / 拍號',
   'detail.untagged': '未標注',
   'detail.untaggedMeterHint': '未標注：雙擊填寫；網格與播放按 4/4 渲染',
   'detail.untaggedBpmHint': '未標注：雙擊填寫；播放按 120 BPM',
@@ -284,6 +285,7 @@ export const ZH_HK = {
   'lang.la': '拉丁語',
   'lang.zxx': '純音樂',
   'detail.modules': '顯示模組',
+  'detail.basic': '基本資訊',
   'detail.progress': '完成度',
   'progress.raw': '未整理',
   'progress.wip': '進行中',
@@ -305,6 +307,15 @@ export const ZH_HK = {
   'prefs.progressDelete': '刪除',
   'prefs.progressCustom': '自訂標記',
   'detail.modulesAll': '全部顯示',
+  'detail.orderMenu': '排序與預設',
+  'detail.orderTrack': '本曲目單獨排序',
+  'detail.orderReset': '恢復預設排序',
+  'detail.orderPresets': '預設',
+  'detail.presetDefault': '預設',
+  'detail.presetGlobal': '全域',
+  'detail.presetSave': '儲存目前為預設…',
+  'detail.presetNamePh': '預設名稱',
+  'detail.presetDelete': '刪除預設',
   'detail.addInstrument': '＋ 加樂器（支援別名 / 模糊）',
   'detail.addInstrumentTech': '＋ 加演奏技法（撥奏 / 花舌 / 弱音器…）',
   'detail.addComposition': '＋ 加作曲技法（模進 / 轉調 / 模仿…）',
@@ -319,8 +330,10 @@ export const ZH_HK = {
   'detail.dblclick': '雙擊可編輯',
   'detail.editTitle': '雙擊編輯曲名',
   'detail.editSubtitle': '雙擊編輯附注',
+  'detail.subtitleEmpty': '雙擊此處編輯附註',
   'detail.editAliases': '雙擊編輯別名（用 / 分隔）',
   'detail.editMoods': '雙擊編輯情緒（逗號分隔，可從詞彙表裏挑）',
+  'detail.moodsEmpty': '雙擊此處編輯情緒標籤（多個標籤請以逗號分隔）',
   'detail.editMeter': '雙擊編輯拍號（如 4/4；留空 = 未標注）',
   'detail.editBpm': '雙擊編輯速度（留空 = 未標注）',
   'detail.editKeys': '雙擊編輯調性鏈（用 → 分隔）',

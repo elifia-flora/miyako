@@ -25,11 +25,24 @@ const {
   commitOnBlur,
 } = inject(DETAIL_EDIT)!;
 
-const visibleRows = computed(() => props.creditRows.filter((c) => sections.showField('credits', c.key)));
+/** 按子菜单里排好的字段顺序输出可见行 */
+const visibleRows = computed(() => {
+  const byKey = new Map(props.creditRows.map((c) => [c.key, c]));
+  const out: CreditRow[] = [];
+  for (const f of sections.moduleFields('credits')) {
+    const c = byKey.get(f.id);
+    if (c && sections.showField('credits', c.key)) {
+      out.push(c);
+      byKey.delete(c.key);
+    }
+  }
+  for (const c of byKey.values()) if (sections.showField('credits', c.key)) out.push(c);
+  return out;
+});
 </script>
 
 <template>
-  <div v-if="sections.showSection('credits')" class="d-sec">
+  <div data-module="credits"  v-if="sections.showSection('credits')" class="d-sec">
     <div class="d-h">{{ t('detail.credits') }}</div>
     <div v-for="c in visibleRows" :key="c.key" class="d-row">
       <span class="k">{{ c.label }}</span>

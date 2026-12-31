@@ -20,6 +20,11 @@ const emit = defineEmits<{
 }>();
 
 const sections = inject(DETAIL_SECTIONS)!;
+/** 字段在子菜单里的位置 → 用 CSS order 排三个子块，不动模板结构 */
+function orderOf(fieldId: string) {
+  const i = sections.moduleFields('instrumentation').findIndex((f) => f.id === fieldId);
+  return i < 0 ? 0 : i;
+}
 const {
   editField,
   editDraft,
@@ -33,9 +38,13 @@ const {
 </script>
 
 <template>
-  <div v-if="sections.showSection('instrumentation')" class="d-sec">
+  <div data-module="instrumentation"  v-if="sections.showSection('instrumentation')" class="d-sec">
     <div class="d-h plain">{{ t('detail.instrumentation') }}</div>
-    <div v-if="sections.showField('instrumentation', 'instrumentationAbstract')" class="d-row">
+    <div
+      v-if="sections.showField('instrumentation', 'instrumentationAbstract')"
+      class="d-row"
+      :style="{ order: orderOf('instrumentationAbstract') }"
+    >
       <span class="k">{{ t('detail.instrumentationAbstract') }}</span>
       <input
         v-if="editField === 'instrumentationAbstract'"
@@ -60,7 +69,11 @@ const {
       >
     </div>
 
-    <div v-if="sections.showField('instrumentation', 'instruments')" class="d-sub">
+    <div
+      v-if="sections.showField('instrumentation', 'instruments')"
+      class="d-sub"
+      :style="{ order: orderOf('instruments') }"
+    >
       <div class="d-sub-h">{{ t('detail.instruments') }}</div>
       <DetailTagList
         :tags="tagsByDim.instrument ?? []"
@@ -72,7 +85,11 @@ const {
       />
     </div>
 
-    <div v-if="sections.showField('instrumentation', 'instrumentTech')" class="d-sub">
+    <div
+      v-if="sections.showField('instrumentation', 'instrumentTech')"
+      class="d-sub"
+      :style="{ order: orderOf('instrumentTech') }"
+    >
       <div class="d-sub-h">{{ t('detail.instrumentTech') }}</div>
       <DetailTagList
         :tags="tagsByDim.instrument_technique ?? []"
@@ -87,10 +104,10 @@ const {
 </template>
 
 <style scoped>
-.d-sec { padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.d-sec { padding: 10px 14px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; }
 .d-h {
   font-size: calc(10px * var(--pf, 1)); letter-spacing: 0.08em; text-transform: uppercase;
-  color: var(--text-faint); margin-bottom: 7px;
+  color: var(--text-faint); margin-bottom: 7px; order: -1;
 }
 .d-h.plain { text-transform: none; letter-spacing: 0.03em; font-size: calc(10.5px * var(--pf, 1)); }
 .d-row {

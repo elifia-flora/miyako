@@ -21,7 +21,7 @@ const sections = inject(DETAIL_SECTIONS)!;
 </script>
 
 <template>
-  <div v-if="sections.showSection('timeline') && rows.length" class="d-sec">
+  <div data-module="timeline"  v-if="sections.showSection('timeline') && rows.length" class="d-sec">
     <div class="d-h">{{ t('detail.timeline') }}</div>
     <table class="sections">
       <thead>

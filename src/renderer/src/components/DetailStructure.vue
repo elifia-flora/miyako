@@ -20,7 +20,13 @@ defineProps<{
   tempoTermText: string;
 }>();
 
-const { showSection, showField } = inject(DETAIL_SECTIONS)!;
+const sections = inject(DETAIL_SECTIONS)!;
+const { showSection, showField } = sections;
+/** 字段在子菜单里的位置 → 用 CSS order 排各行 */
+function orderOf(fieldId: string) {
+  const i = sections.moduleFields('structure').findIndex((f) => f.id === fieldId);
+  return i < 0 ? 0 : i;
+}
 const {
   editField,
   editDraft,
@@ -45,10 +51,10 @@ function setSugActive(i: number) {
 </script>
 
 <template>
-  <div class="d-sec" v-if="showSection('structure')">
+  <div data-module="structure"  class="d-sec" v-if="showSection('structure')">
     <div class="d-h plain">{{ t('detail.structure') }}</div>
 
-    <div v-if="showField('structure', 'compositionType')" class="d-pick" data-field="compositionType">
+    <div v-if="showField('structure', 'compositionType')" class="d-pick" data-field="compositionType" :style="{ order: orderOf('compositionType') }">
       <div class="d-row">
         <span class="k">{{ t('detail.compositionType') }}</span>
         <input
@@ -87,7 +93,7 @@ function setSugActive(i: number) {
       </ul>
     </div>
 
-    <div v-if="showField('structure', 'form')" class="d-pick" data-field="form">
+    <div v-if="showField('structure', 'form')" class="d-pick" data-field="form" :style="{ order: orderOf('form') }">
       <div class="d-row">
         <span class="k">{{ t('detail.form') }}</span>
         <input
@@ -130,7 +136,7 @@ function setSugActive(i: number) {
          流行作品没有作品号时填 N/A，中文界面读作「不适用」。
          这两项只对母作品 / 独立作品有意义，乐章子项不重复显示。 -->
     <template v-if="!detail.parentId">
-      <div v-if="showField('structure', 'formNumber')" class="d-pick" data-field="formNumber">
+      <div v-if="showField('structure', 'formNumber')" class="d-pick" data-field="formNumber" :style="{ order: orderOf('formNumber') }">
         <div class="d-row">
           <span class="k">{{ t('detail.formNumber') }}</span>
           <input
@@ -157,7 +163,7 @@ function setSugActive(i: number) {
         </div>
       </div>
 
-      <div v-if="showField('structure', 'opusNumber')" class="d-pick" data-field="opusNumber">
+      <div v-if="showField('structure', 'opusNumber')" class="d-pick" data-field="opusNumber" :style="{ order: orderOf('opusNumber') }">
         <div class="d-row">
           <span class="k">{{ t('detail.opusNumber') }}</span>
           <input
@@ -188,7 +194,7 @@ function setSugActive(i: number) {
     <!-- 乐章的两项：子体裁从体裁树补全，速度术语是自由文本。
          标题模板 `%Sub-Type}` / `%Tempo Term}` 就取这里，缺哪项就整段省略。 -->
     <template v-if="detail.parentId">
-      <div v-if="showField('structure', 'subType')" class="d-pick" data-field="subType">
+      <div v-if="showField('structure', 'subType')" class="d-pick" data-field="subType" :style="{ order: orderOf('subType') }">
         <div class="d-row">
           <span class="k">{{ t('detail.subType') }}</span>
           <input
@@ -227,7 +233,7 @@ function setSugActive(i: number) {
         </ul>
       </div>
 
-      <div v-if="showField('structure', 'tempoTerm')" class="d-pick" data-field="tempoTerm">
+      <div v-if="showField('structure', 'tempoTerm')" class="d-pick" data-field="tempoTerm" :style="{ order: orderOf('tempoTerm') }">
         <div class="d-row">
           <span class="k">{{ t('detail.tempoTerm') }}</span>
           <input
@@ -258,10 +264,10 @@ function setSugActive(i: number) {
 </template>
 
 <style scoped>
-.d-sec { padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.d-sec { padding: 10px 14px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; }
 .d-h {
   font-size: calc(10px * var(--pf, 1)); letter-spacing: 0.08em; text-transform: uppercase;
-  color: var(--text-faint); margin-bottom: 7px;
+  color: var(--text-faint); margin-bottom: 7px; order: -1;
 }
 /* 「体裁与结构」等中英混排标题不能被 uppercase 把英文拉成全大写 */
 .d-h.plain { text-transform: none; letter-spacing: 0.03em; font-size: calc(10.5px * var(--pf, 1)); }

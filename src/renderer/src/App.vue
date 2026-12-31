@@ -12,7 +12,7 @@ import {
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue';
 import LibraryView from './views/LibraryView.vue';
 import SideBar from './components/SideBar.vue';
-import { DETAIL_MODULES, useDetailSections } from './composables/useDetailSections';
+import { ORDER_SUB, useDetailSections } from './composables/useDetailSections';
 import { useDetailEdit } from './composables/useDetailEdit';
 import { DETAIL_EDIT, DETAIL_SECTIONS } from './composables/detailContext';
 import { ALL_PLAYLIST, useSidebar } from './composables/useSidebar';
@@ -37,10 +37,11 @@ import DetailTagList from './components/DetailTagList.vue';
 import DetailCredits from './components/DetailCredits.vue';
 import DetailInstrumentation from './components/DetailInstrumentation.vue';
 import DetailTimeline from './components/DetailTimeline.vue';
-import DetailMeterKey from './components/DetailMeterKey.vue';
+import DetailMeter from './components/DetailMeter.vue';
+import DetailKey from './components/DetailKey.vue';
+import DetailBasicInfo from './components/DetailBasicInfo.vue';
 import DetailStructure from './components/DetailStructure.vue';
 import DetailTitle from './components/DetailTitle.vue';
-import DetailHeadMeta from './components/DetailHeadMeta.vue';
 import MenuBar from './components/MenuBar.vue';
 import VocabEditor from './components/VocabEditor.vue';
 import ChordSymbolsEditor from './components/ChordSymbolsEditor.vue';
@@ -3485,13 +3486,40 @@ const {
   showSection,
   showField,
   resetSections,
+  moduleOrder,
+  orderedModules,
+  hasTrackOrder,
+  toggleTrackOrder,
+  resetOrder,
+  presetNames,
+  presetLabel,
+  isBuiltinPreset,
+  presetActive,
+  applyPreset,
+  deletePreset,
+  presetEditing,
+  presetDraft,
+  presetInputEl,
+  startSavePreset,
+  commitSavePreset,
+  cancelSavePreset,
   ctxMenu,
+  ctxDrag,
   onDetailContextMenu,
   onModuleHover,
   onModuleLeave,
   onModuleClick,
   onFieldClick,
+  openOrderMenu,
+  dragModuleDown,
+  dragFieldDown,
 } = detailSections;
+
+/** 音源块子项按子菜单里的字段顺序排 */
+function sourceFieldOrder(id: string) {
+  const i = detailSections.moduleFields('sources').findIndex((f: { id: string }) => f.id === id);
+  return i < 0 ? 0 : i;
+}
 
 /** 点别处关掉（菜单内部 stopPropagation，不会误关） */
 function onDocPointerDown(ev?: PointerEvent) {
@@ -5214,7 +5242,12 @@ onBeforeUnmount(() => {
       <aside class="detail" @contextmenu.prevent="onDetailContextMenu">
         <div class="d-head">
           <DetailTitle :detail="detail" :title-text="detailTitleText" :netease-url="neteaseUrl" @play="playRow" />
-          <DetailHeadMeta
+        </div>
+
+        <!-- 模块按右键菜单里拖好的顺序渲染；标题固定在头部，拍号·速度与调性外观上同属一个小节 -->
+        <template v-for="mid in moduleOrder" :key="mid">
+          <DetailBasicInfo
+            v-if="mid === 'basic' && showSection('basic')"
             :detail="detail"
             :period-text="periodText"
             :genre-text="genreText"
@@ -5222,57 +5255,54 @@ onBeforeUnmount(() => {
             :movement-no-warn="movementNoWarn"
             @save-progress="saveProgress"
           />
-        </div>
-
-        <!-- 拍号 / 速度 + 调性：气泡本体仍 Teleport 在 App 里，见下方 .mt-pop -->
-        <DetailMeterKey
-          :detail="detail"
-          :meter-kind="meterKind"
-          :tip-pinned="tipPinned"
-          @tip-open="openMeterTip"
-          @tip-close="scheduleTipClose"
-          @tip-pin="toggleMeterPin"
-        />
-
-        <DetailCredits :credit-rows="creditRows" />
-
-        <!-- 作曲技法在乐器之前：先说怎么写，再说谁在演奏 -->
-        <div class="d-sec" v-if="showSection('composition')">
-          <div class="d-h">{{ t('dim.composition') }}</div>
-          <DetailTagList
-            :tags="tagsByDim.composition ?? []"
+          <DetailMeter
+            v-else-if="mid === 'meter' && showSection('meter')"
+            :detail="detail"
+            :meter-kind="meterKind"
+            :tip-pinned="tipPinned"
+            @tip-open="openMeterTip"
+            @tip-close="scheduleTipClose"
+            @tip-pin="toggleMeterPin"
+          />
+          <DetailKey v-else-if="mid === 'key' && showSection('key')" :detail="detail" />
+          <DetailCredits v-else-if="mid === 'credits' && showSection('credits')" :credit-rows="creditRows" />
+          <div v-else-if="mid === 'composition' && showSection('composition')" class="d-sec" data-module="composition">
+            <div class="d-h">{{ t('dim.composition') }}</div>
+            <DetailTagList
+              :tags="tagsByDim.composition ?? []"
+              :track-id="selectedId"
+              dim="composition"
+              :label="t('detail.addComposition')"
+              @remove="removeTag"
+              @changed="refreshDetail"
+            />
+          </div>
+          <DetailInstrumentation
+            v-else-if="mid === 'instrumentation' && showSection('instrumentation')"
+            :detail="detail"
+            :tags-by-dim="tagsByDim"
             :track-id="selectedId"
-            dim="composition"
-            :label="t('detail.addComposition')"
-            @remove="removeTag"
+            @remove-tag="removeTag"
             @changed="refreshDetail"
           />
-        </div>
-
-        <!-- 乐器组合：摘要（这一首到底用了什么编制）+ 乐器 + 演奏技法 -->
-        <DetailInstrumentation
-          :detail="detail"
-          :tags-by-dim="tagsByDim"
-          :track-id="selectedId"
-          @remove-tag="removeTag"
-          @changed="refreshDetail"
-        />
-
-        <DetailStructure
-          :detail="detail"
-          :composition-type-text="compositionTypeText"
-          :form-text="formText"
-          :form-number-text="formNumberText"
-          :opus-number-text="opusNumberText"
-          :sub-type-text="subTypeText"
-          :tempo-term-text="tempoTermText"
-        />
-
-        <DetailTimeline :rows="sectionRows" :key-text="keyText" :format-ms="formatMs" @seek="seekToSection" />
-
-        <!-- 音源与录音版本：合成一块。以前「本地音频已绑定」和「录音版本列表」
-             说的是同一件事，分两处显示反而要人自己对。 -->
-        <div class="d-sec" v-if="showSection('sources')">
+          <DetailStructure
+            v-else-if="mid === 'structure' && showSection('structure')"
+            :detail="detail"
+            :composition-type-text="compositionTypeText"
+            :form-text="formText"
+            :form-number-text="formNumberText"
+            :opus-number-text="opusNumberText"
+            :sub-type-text="subTypeText"
+            :tempo-term-text="tempoTermText"
+          />
+          <DetailTimeline
+            v-else-if="mid === 'timeline' && showSection('timeline')"
+            :rows="sectionRows"
+            :key-text="keyText"
+            :format-ms="formatMs"
+            @seek="seekToSection"
+          />
+          <div v-else-if="mid === 'sources' && showSection('sources')" class="d-sec src-sec" data-module="sources">
           <div class="d-h d-h-act">
             <span>{{ t('detail.sources') }}</span>
             <span v-if="showField('sources', 'recordings')" class="d-h-count">{{ t('rec.count', { n: recordings.length }) }}</span>
@@ -5285,11 +5315,11 @@ onBeforeUnmount(() => {
 
           <!-- 作品层的网易云链接仍单独一行：它属于「这部作品在网上有」，
                而不是某一个录音版本 -->
-          <div class="d-row" v-if="neteaseUrl && showField('sources', 'netease')">
+          <div class="d-row" v-if="neteaseUrl && showField('sources', 'netease')" :style="{ order: sourceFieldOrder('netease') }">
             <span class="k">{{ t('detail.netease') }}</span>
             <b class="v"><button class="chip" :title="t('detail.openTitle')" @click="openLink(neteaseUrl)">{{ t('detail.open') }}</button></b>
           </div>
-          <p v-if="!detail.hasAudio && neteaseUrl && showField('sources', 'netease')" class="faint tiny">
+          <p v-if="!detail.hasAudio && neteaseUrl && showField('sources', 'netease')" class="faint tiny" :style="{ order: sourceFieldOrder('netease') }">
             {{ t('detail.neteaseNote') }}
           </p>
 
@@ -5297,7 +5327,7 @@ onBeforeUnmount(() => {
                单击 = 切到这一版（波形、播放条的原点都跟着它）；双击 = 打开管理窗口。
                和中间列表的版本子行保持同一套手势，免得同一个动作在两处有两种含义。
                顺序第一的那条绿点常亮 —— 点作品播放会先播它，但不写任何文字标签。 -->
-          <div v-if="showField('sources', 'recordings')" class="rec-list">
+          <div v-if="showField('sources', 'recordings')" class="rec-list" :style="{ order: sourceFieldOrder('recordings') }">
             <button
               v-for="r in recordings"
               :key="r.id"
@@ -5318,7 +5348,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 封面：跟在音频下面。只显示绿色文件名（省地方、不抢戏），点开才看图 -->
-          <div v-if="showField('sources', 'covers')" class="d-covers">
+          <div v-if="showField('sources', 'covers')" class="d-covers" :style="{ order: sourceFieldOrder('covers') }">
             <template v-if="shownCover">
               <button class="cover-file" :title="t('detail.coverView')" @click="viewCover">
                 {{ shownCover.name }}
@@ -5333,7 +5363,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 歌词：紧跟在图片绑定后面。两者都是「把外部文件接到这首作品上」 -->
-          <div v-if="showField('sources', 'lyrics')" class="d-lyrics">
+          <div v-if="showField('sources', 'lyrics')" class="d-lyrics" :style="{ order: sourceFieldOrder('lyrics') }">
             <span class="k">{{ t('detail.lyrics') }}</span>
             <template v-if="detail.instrumental">
               <span class="inst-tag">{{ t('detail.instrumental') }}</span>
@@ -5352,6 +5382,7 @@ onBeforeUnmount(() => {
             </template>
           </div>
         </div>
+        </template>
 
         <!--
           这里原本是「音频对齐」板块（一个 offset 输入框 + 保存）。
@@ -5361,25 +5392,32 @@ onBeforeUnmount(() => {
           详情面板再放一个输入框，等于同一个数有两个入口、还容易改错版本。
         -->
 
-        <!-- 右键菜单：模块 + 字段显隐。放 aside 里，跟着详情面板一起存在 -->
+        <!-- 右键菜单：模块 + 字段显隐与排序。放 aside 里，跟着详情面板一起存在 -->
         <div
           v-if="ctxMenu"
           class="ctxmenu detail-menu"
+          :class="{ dragging: !!ctxDrag }"
           :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
           @contextmenu.prevent
           @pointerdown.stop
         >
           <div class="ctx-h">{{ t('detail.modules') }}</div>
           <div
-            v-for="m in DETAIL_MODULES"
+            v-for="m in orderedModules"
             :key="m.id"
-            class="ctx-row"
+            class="ctx-row mod-row"
+            :data-mod="m.id"
             @mouseenter="onModuleHover(m.id)"
             @mouseleave="onModuleLeave(m.id)"
           >
             <button
               class="ctx-item"
-              :class="{ off: sectionState(m.id) === 'off', partial: sectionState(m.id) === 'partial' }"
+              :class="{
+                off: sectionState(m.id) === 'off',
+                partial: sectionState(m.id) === 'partial',
+                dragging: ctxDrag?.kind === 'module' && ctxDrag.id === m.id,
+              }"
+              @pointerdown="dragModuleDown(m.id, $event)"
               @click="onModuleClick(m.id)"
             >
               <span class="ctx-tick">
@@ -5396,15 +5434,20 @@ onBeforeUnmount(() => {
             </button>
             <div
               v-if="ctxMenu.openSub === m.id"
-              class="ctx-sub"
+              class="ctx-sub mod-sub"
               :class="ctxMenu.side"
               :style="{ top: ctxMenu.subShift - 4 + 'px' }"
             >
               <button
                 v-for="f in moduleFields(m.id)"
                 :key="f.id"
-                class="ctx-item"
-                :class="{ off: !showField(m.id, f.id) }"
+                class="ctx-item ctx-field"
+                :data-field="f.id"
+                :class="{
+                  off: !showField(m.id, f.id),
+                  dragging: ctxDrag?.kind === 'field' && ctxDrag.id === f.id && ctxDrag.modId === m.id,
+                }"
+                @pointerdown="dragFieldDown(m.id, f.id, $event)"
                 @click="onFieldClick(m.id, f.id)"
               >
                 <span class="ctx-tick"><template v-if="showField(m.id, f.id)">✓</template></span>
@@ -5416,6 +5459,73 @@ onBeforeUnmount(() => {
           <button class="ctx-item" @click="resetSections">
             <span class="ctx-tick">↺</span>{{ t('detail.modulesAll') }}
           </button>
+          <div
+            class="ctx-row order-row"
+            @mouseenter="onModuleHover(ORDER_SUB)"
+            @mouseleave="onModuleLeave(ORDER_SUB)"
+          >
+            <button
+              class="ctx-item order-btn"
+              :class="{ open: ctxMenu.openSub === ORDER_SUB }"
+              @click="openOrderMenu"
+            >
+              <span class="ctx-tick" />
+              <span class="ctx-label">{{ t('detail.orderMenu') }}</span>
+              <span class="ctx-arrow">›</span>
+            </button>
+            <div
+              v-if="ctxMenu.openSub === ORDER_SUB"
+              class="ctx-sub order-sub"
+              :class="ctxMenu.side"
+              :style="{ top: ctxMenu.subShift - 4 + 'px' }"
+            >
+              <div class="ctx-h">{{ t('detail.orderMenu') }}</div>
+              <button class="ctx-item track-order-toggle" @click="toggleTrackOrder">
+                <span class="ctx-tick"><template v-if="hasTrackOrder">✓</template></span>
+                <span class="ctx-label">{{ t('detail.orderTrack') }}</span>
+              </button>
+              <button class="ctx-item order-reset" @click="resetOrder">
+                <span class="ctx-tick">↺</span>
+                <span class="ctx-label">{{ t('detail.orderReset') }}</span>
+              </button>
+              <div class="ctx-sep" />
+              <div class="ctx-h">{{ t('detail.orderPresets') }}</div>
+              <div
+                v-for="name in presetNames"
+                :key="name"
+                class="ctx-item preset-row"
+                :data-preset="name"
+                role="button"
+                @click="applyPreset(name)"
+              >
+                <span class="ctx-tick"><template v-if="presetActive(name)">✓</template></span>
+                <span class="ctx-label">{{ presetLabel(name) }}</span>
+                <button
+                  v-if="!isBuiltinPreset(name)"
+                  class="preset-del"
+                  :title="t('detail.presetDelete')"
+                  @click.stop="deletePreset(name)"
+                >×</button>
+              </div>
+              <button v-if="!presetEditing" class="ctx-item preset-save-btn" @click="startSavePreset">
+                <span class="ctx-tick">+</span>
+                <span class="ctx-label">{{ t('detail.presetSave') }}</span>
+              </button>
+              <div v-else class="preset-save">
+                <input
+                  ref="presetInputEl"
+                  v-model="presetDraft"
+                  class="preset-input"
+                  :placeholder="t('detail.presetNamePh')"
+                  @keydown.enter.prevent="commitSavePreset"
+                  @keydown.esc.prevent.stop="cancelSavePreset"
+                  @blur="commitSavePreset"
+                  @pointerdown.stop
+                  @click.stop
+                />
+              </div>
+            </div>
+          </div>
         </div>
       </aside>
       <div v-if="dropHot" class="drop-glass" :class="{ hot: dropHot === 'detail' }">
@@ -7087,7 +7197,8 @@ body[data-resize-side='right'] .vsplit.right::after { opacity: 1; }
   padding-bottom: 20px;
   position: relative;
 }
-.d-head { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
+.d-head { padding: 12px 14px 0; }
+.d-head + [data-module='basic'] { padding-top: 2px; }
 .pf-row {
   display: flex;
   align-items: center;
@@ -7257,6 +7368,8 @@ body[data-resize-side='right'] .vsplit.right::after { opacity: 1; }
 
 
 .d-sec { padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.src-sec { display: flex; flex-direction: column; }
+.src-sec > .d-h { order: -1; }
 .d-h {
   font-size: calc(10px * var(--pf, 1)); letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--text-faint); margin-bottom: 7px;
@@ -7332,6 +7445,8 @@ html[lang='en'] .k::after { content: ': '; }
   border-radius: 3px;
 }
 .ctx-item:hover { background: var(--sel-bg); }
+.ctx-item.dragging { background: var(--sel-bg); opacity: 0.7; cursor: grabbing; }
+.detail-menu.dragging, body.ctx-drag-active { user-select: none; }
 /* 关掉的模块整行变淡，勾也留空位：一眼能看出哪些没显示 */
 .ctx-item.off { color: var(--text-faint); }
 /* 破坏性动作：红字，别和上面的普通项长得一样 */
@@ -7373,6 +7488,23 @@ html[lang='en'] .k::after { content: ': '; }
 .ctx-sub.left { right: calc(100% - 1px); }
 .ctx-sub.right { left: calc(100% - 1px); }
 .ctx-sep { height: 1px; margin: 4px 2px; background: var(--line); }
+.order-sub { min-width: 216px; max-width: 260px; }
+.order-sub .ctx-label { overflow: hidden; text-overflow: ellipsis; }
+.preset-row { cursor: pointer; }
+.preset-del {
+  flex: none; width: 18px; height: 18px; padding: 0; margin-left: 2px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--text-faint); background: transparent; border: 0; border-radius: 3px;
+  font-size: calc(12px * var(--pf, 1)); line-height: 1;
+}
+.preset-del:hover { color: var(--danger); background: var(--surface-2); }
+.preset-save { padding: 2px 4px 4px; }
+.preset-input {
+  width: 100%; height: 22px; box-sizing: border-box; padding: 0 5px;
+  font: inherit; font-size: calc(11.5px * var(--pf, 1));
+  color: var(--text); background: var(--surface-2);
+  border: 1px solid var(--accent); border-radius: 3px; outline: none;
+}
 
 /* 曲目行菜单：比模块菜单宽一点，因为「从「某某列表」移出」会把列表名带进来 */
 .track-menu { min-width: 196px; }
@@ -7967,5 +8099,13 @@ html.drop-on #slim-layer { visibility: hidden; }
 /* 选项搜索：直角的半透明主题色块，不改字色、不加圆角 */
 ::highlight(prefs-hit) {
   background-color: color-mix(in srgb, var(--accent) 34%, transparent);
+}
+/* 拍号·速度 / 调性：右键菜单里是两个独立模块（显隐、排序各管各的），外观上仍沿用原来同一个小节：
+   两块相邻时中间不画线，只在整段末尾收一条；拖开后各自成段。 */
+.detail > .d-sec.mk-sec { padding: 0 14px; border-bottom: none; }
+.detail > :not(.mk-sec) + .d-sec.mk-sec { padding-top: 10px; }
+.detail > .d-sec.mk-sec:not(:has(+ .d-sec.mk-sec)) {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
 }
 </style>
