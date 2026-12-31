@@ -4,8 +4,7 @@ import type { useSidebar } from './useSidebar';
 /**
  * 左侧栏组件（components/SideBar.vue）的注入键。
  *
- * useSidebar() 管侧栏自己的交互状态；App 再补上模板还要用的数据和跨栏动作。
- * 子组件按需解构，不需要让 App 的模板继续摊开整块侧栏。
+ * useSidebar() 管侧栏自己的交互状态；App 通过它补上模板还要用的数据和跨栏动作。
  */
 export type SidebarHostApi = {
   sideInsetNow: ComputedRef<{ l: number; r: number }>;

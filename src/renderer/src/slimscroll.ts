@@ -560,9 +560,7 @@ export function installSlimScroll() {
     if (pref.mode === 'always' && !document.hidden && ++tickN % 3 === 0) scanAll();
   }, 400);
 
-  // 侧栏边缘把手（.edge-tab）在自绘条下面，而条的 z-index 是给弹窗/菜单用的（9000），
-  // 不能为它降层。指针一进到把手的矩形里，就让条暂时不吃指针 —— 悬停、点击都落到把手上。
-  // 只切 pointer-events，条的位置、尺寸、外观全都不动。
+  // 指针进入 .edge-tab 时让自绘滚动条暂时不吃指针（条 z-index 9000，不能降层）
   const root = document.documentElement;
   const overEdgeTab = (x: number, y: number) => {
     for (const tab of document.querySelectorAll<HTMLElement>('.edge-tab')) {

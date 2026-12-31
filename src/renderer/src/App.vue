@@ -750,7 +750,7 @@ function startSplit(side: 'left' | 'right', ev: PointerEvent, x0?: number) {
     /* 合成事件没有指针可捕获 */
   }
   document.body.classList.add('resizing');
-  // 只让正在拖的那一条手柄亮：两边共用一个 body.resizing 会把另一侧也点亮
+  // 只高亮正在拖的那一侧
   document.body.dataset.resizeSide = side;
   ev.preventDefault();
 }
@@ -5178,11 +5178,6 @@ onBeforeUnmount(() => {
         @pointercancel="endSplit"
       />
 
-      <!--
-        边缘悬停块：点一下收起 / 展开这根栏。
-        识别区就是看得到的那个半透明小块（14 × 38px），不再往周围扩一圈看不见的热区；
-        在这个块上按住横向拖超过 4px，会自动转成正常的拖宽（两种意图共用一个手势）。
-      -->
       <div
         class="edge-tab left"
         :class="{ collapsed: leftCollapsed }"
@@ -6919,14 +6914,13 @@ body.resizing .body { transition: none; }
 
 /*
  * 侧栏拖拽手柄（竖的）。**类名不能叫 .splitter** —— 那是面板上下的横分隔条，
- * 同名会把这里的 position:absolute 覆盖成 relative，于是两个手柄变成 grid 子项，
- * 「详情」被挤到第二行，整个排版就塌了（真发生过）。
+ * 同名会把这里的 position:absolute 覆盖成 relative，两个手柄变成 grid 子项，
+ * 「详情」被挤到第二行，整个排版就塌了。
  */
 .vsplit {
   position: absolute;
   top: 0;
   bottom: 0;
-  /* 识别区 15px 宽，高亮带铺满整个识别区；要抓得稳别改窄 */
   width: 15px;
   z-index: 4;
   cursor: col-resize;
@@ -6938,7 +6932,6 @@ body.resizing .body { transition: none; }
   top: 0;
   bottom: 0;
   left: 0;
-  /* 高亮带 = 整个识别区（15px），不透明实心色：浅色 #D9EDE4，深色见下方 #23382D */
   width: 100%;
   background: #D9EDE4;
   opacity: 0;
@@ -6946,51 +6939,28 @@ body.resizing .body { transition: none; }
 }
 :root[data-theme='dark'] .vsplit::after { background: #23382D; }
 .vsplit:hover::after { opacity: 1; }
-/*
- * 左手柄整体收进主区内侧：贴住左栏右缘（boundary）往右展开 15px，不再跨到左栏里。
- * 左侧栏自己有滚动条（#slim-layer 热区压在栏的右缘），跨界的左半截会被它盖掉，
- * 收进来之后 15px 全落在主区里，不与滚动条抢指针。
- * 收起时左列宽是 0：手柄回到窗口最左边，仍在窗口内。
- */
+/* 左手柄收进主区、右手柄收进详情面板内侧：避开两侧各自的滚动条 */
 .vsplit.left { left: max(0px, var(--left-w, 196px)); }
-/*
- * 右手柄整个收进右侧详情面板内侧：识别区不再跨到主区那半边。
- * 曲目列表的自绘滚动条（#slim-layer，z-index 9000，热区 20px）压在右缘，
- * 跨界的左半截会被它盖住；收进来之后 15px 全落在详情面板里，不与滚动条抢指针。
- * 收起时右列宽是 0：手柄自然回到窗口最右边，仍在窗口内。
- */
 .vsplit.right { right: max(0px, calc(var(--right-w, 344px) - 15px)); }
-/* 拖动中：整窗都是 col-resize，且不许选中文字（否则会拖出一片蓝色） */
+/* 拖动中：整窗都是 col-resize，且不许选中文字 */
 body.resizing { cursor: col-resize; user-select: none; }
-/* 只有正在拖的那条手柄高亮（dataset 在 startSplit / endSplit 里维护）；视觉是不透明的整条色带 */
+/* 只有正在拖的那条手柄高亮 */
 body[data-resize-side='left'] .vsplit.left::after,
 body[data-resize-side='right'] .vsplit.right::after { opacity: 1; }
 
-/*
- * 边缘把手 —— 鼠标靠近栏边界才浮出的小方块（用户 2026-11-08）。
- * 灰色半透明底 + 中间一个直角箭头（和侧栏标题的 chevron 是同一份 path）。
- *
- * **位置必须跟着栏宽走**。收起到 0 宽时用 .collapsed 单独定位，贴回窗口边。
- *
- * 识别区就是视觉块本身（14×38），不再往外扩一圈看不见的热区 ——
- * 2026-12-31 按用户要求改成「看得到多大、点得到多大」。
- * 在这个块里按下后，位移 < 4px = 点击（收起 / 展开）；超过就交给 startSplit 转成正常拖宽。
- */
+/* 边缘收起/展开把手：按住横向拖超过 4px 转成拖宽（见 onEdgeDown） */
 .edge-tab {
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
   width: 14px;
   height: 38px;
-  /* 压在 .vsplit 之上：这一小块里的按下先归它判断「是点还是拖」 */
   z-index: 6;
   touch-action: none;
 }
-/* 展开态：块跨在边界线上（旧版旋钮的左/右缘），与改动前视觉位置一致 */
 .edge-tab.left { left: calc(var(--left-w, 196px) - 6px); }
 .edge-tab.right { right: calc(var(--right-w, 344px) - 6px); }
 
-/* 那个「灰色的半透明块」：填满把手的识别区，识别区即视觉区 */
 .edge-tab-knob {
   position: absolute;
   inset: 0;
@@ -7014,10 +6984,9 @@ body[data-resize-side='right'] .vsplit.right::after { opacity: 1; }
   stroke-linejoin: round;
   transition: transform 140ms ease;
 }
-/* 展开态：箭头指「收起会往哪边去」—— 左栏朝左、右栏朝右 */
+/* 展开态箭头朝栏内，收起态朝外 */
 .edge-tab.left .edge-tab-chev { transform: rotate(180deg); }
 .edge-tab.right .edge-tab-chev { transform: rotate(0deg); }
-/* 收起态：反过来，指「拉开会往哪边去」 */
 .edge-tab.left.collapsed .edge-tab-chev { transform: rotate(0deg); }
 .edge-tab.right.collapsed .edge-tab-chev { transform: rotate(180deg); }
 
@@ -7026,11 +6995,6 @@ body[data-resize-side='right'] .vsplit.right::after { opacity: 1; }
   background: color-mix(in srgb, var(--text-faint) 40%, transparent);
 }
 
-/*
- * 收起：块常亮（栏宽为 0 之后它是唯一「这里能拉开」的线索），
- * 整块收回窗口内、距窗口边 4px —— 和收起前的视觉位置一致。
- * 识别区就是这块本身（14×38），没有额外外扩的热区。
- */
 .edge-tab.collapsed .edge-tab-knob { opacity: 0.85; }
 .edge-tab.left.collapsed { left: 4px; }
 .edge-tab.right.collapsed { right: 4px; }

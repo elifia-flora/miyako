@@ -371,15 +371,13 @@ onBeforeUnmount(() => {
 .gside-i:hover { background: var(--surface-2); color: var(--text); }
 .gside-i.on { background: var(--sel-bg); color: var(--text); }
 
-/* 手柄压在侧栏右缘；类名用 .vsplit —— .splitter 在别处是「面板横分隔条」 */
-/* 与主窗口一致：整体收进侧栏右侧、贴住侧栏右缘，15px 识别区不跨回侧栏（避开侧栏滚动条） */
+/* 与主窗口一致：手柄收进侧栏右缘右侧避开滚动条 */
 .vsplit {
   position: absolute; top: 0; bottom: 0;
   left: max(0px, var(--side-w, 190px));
   width: 15px; z-index: 4;
   cursor: col-resize;
 }
-/* 与主窗口一致：高亮带铺满整个 15px 识别区 */
 .vsplit::after {
   content: '';
   position: absolute; top: 0; bottom: 0; left: 0; width: 100%;

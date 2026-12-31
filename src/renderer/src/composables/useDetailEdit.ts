@@ -1,8 +1,6 @@
 /**
  * 详情面板的就地编辑逻辑：双击进入编辑、草稿、词表补全、键盘处理、保存。
- *
- * 从 App.vue 整组搬出来（第二步拆分）。只依赖传入的当前曲目、详情、作品清单、
- * 提示消息、保存后回调以及主进程 API；模板一行没改，直接解构返回的同名变量。
+ * 依赖统一由 DetailEditOptions 传入。
  */
 import { nextTick, ref, watch, type Ref } from 'vue';
 import { locale, t } from '../i18n';

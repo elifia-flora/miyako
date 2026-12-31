@@ -226,8 +226,7 @@ input:focus, textarea:focus {
 html[data-sb='always'] .slim-track,
 html[data-sb-near='1'] .slim-track,
 .slim-track.show { pointer-events: auto; }
-/* 指针在侧栏边缘把手（.edge-tab）范围内时让位：条压在把手上（z-index 9000），
-   不让开的话悬停/点击都会落在条上，把手点不到（见 slimscroll.ts 的 onEdgeMove）。 */
+/* 指针在 .edge-tab 上时滚动条让位，见 slimscroll.ts onEdgeMove */
 html[data-sb-over-tab='1'] .slim-track { pointer-events: none; }
 /* 热区 = 变粗后的宽度 = 细条 × 倍率。默认 4 × 5 = 20px。关掉变粗时热区仍是这个宽。 */
 .slim-track-v { width: var(--sb-hot, 20px); }

@@ -1,10 +1,7 @@
 <script setup lang="ts">
 /**
  * 左侧栏：曲库（播放列表）/ 视图 / 词表 / 维护 四组。
- *
- * 模板、样式和交互整体从 App.vue 搬出来（第五步拆分）。数据和动作由 App 通过
- * SIDEBAR 注入提供：分组折叠与搜索、播放列表改名在 useSidebar() 里；
- * 曲目列表筛选用的 activeList / playlists 仍由 App 持有，并通过同一份上下文共享。
+ * 数据与动作通过 SIDEBAR 注入（见 composables/sidebarContext.ts）。
  */
 import { computed, inject } from 'vue';
 import { t } from '../i18n';

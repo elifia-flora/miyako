@@ -1,7 +1,6 @@
 <script setup lang="ts">
 /**
- * 详情面板「制作 / 发行」小节。
- * 从 App.vue 模板拆出的第一块；字段显隐与就地编辑走注入的详情上下文。
+ * 详情面板「制作 / 发行」小节。字段显隐与就地编辑走注入的详情上下文。
  */
 import { computed, inject } from 'vue';
 import { t } from '../i18n';

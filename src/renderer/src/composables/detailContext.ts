@@ -1,8 +1,5 @@
 /**
- * 详情面板各小节组件共用的注入键。
- *
- * 小节组件不直接依赖 App.vue 的一堆状态：由 App 在 setup 里提供两份 API，
- * 子组件按需 inject。这样 App 模板只剩排列小节，子组件内部自己拿显隐 / 编辑能力。
+ * 详情面板各小节组件共用的注入键：App 提供显隐与编辑两份 API，小节组件按需 inject。
  */
 import type { InjectionKey } from 'vue';
 import type { useDetailSections } from './useDetailSections';
