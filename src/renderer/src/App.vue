@@ -3705,19 +3705,151 @@ function writeHidden(next: Record<string, string[]>) {
   }
 }
 
+type DetailFieldDef = { id: string; label: string };
+
+/**
+ * 每个模块细分到字段（右键菜单的子菜单）。
+ * 只列当前曲目真正会出现的字段：制作名单按已有条目、体裁与结构按「作品 / 乐章」
+ * 分两套、没有网易云链接就不列网易云；`meter` / `bpm` 在模板里是分开的两项。
+ */
+const detailFields = computed<Record<string, DetailFieldDef[]>>(() => {
+  const d = detail.value;
+  const credits: DetailFieldDef[] = (creditRows.value.length
+    ? creditRows.value
+    : [{ key: 'composer', label: t('credit.composer') }]
+  ).map((c) => ({ id: c.key, label: c.label }));
+  const structure: DetailFieldDef[] = d?.parentId
+    ? [
+        { id: 'compositionType', label: t('detail.compositionType') },
+        { id: 'form', label: t('detail.form') },
+        { id: 'subType', label: t('detail.subType') },
+        { id: 'tempoTerm', label: t('detail.tempoTerm') },
+      ]
+    : [
+        { id: 'compositionType', label: t('detail.compositionType') },
+        { id: 'form', label: t('detail.form') },
+        { id: 'formNumber', label: t('detail.formNumber') },
+        { id: 'opusNumber', label: t('detail.opusNumber') },
+      ];
+  const sources: DetailFieldDef[] = [
+    ...(neteaseUrl.value ? [{ id: 'netease', label: t('detail.netease') }] : []),
+    { id: 'recordings', label: t('rec.title') },
+    { id: 'covers', label: t('detail.cover') },
+    { id: 'lyrics', label: t('detail.lyrics') },
+  ];
+  return {
+    progress: [{ id: 'progress', label: t('detail.progress') }],
+    subtitle: [{ id: 'subtitle', label: t('detail.subtitle') }],
+    aliases: [{ id: 'aliases', label: t('detail.alias') }],
+    moods: [{ id: 'moods', label: t('dim.mood') }],
+    meter: [
+      { id: 'meter', label: t('detail.meterOnly') },
+      { id: 'bpm', label: t('detail.bpmOnly') },
+    ],
+    key: [{ id: 'keys', label: t('detail.key') }],
+    credits,
+    composition: [{ id: 'composition', label: t('dim.composition') }],
+    instrumentation: [
+      { id: 'instrumentationAbstract', label: t('detail.instrumentationAbstract') },
+      { id: 'instruments', label: t('detail.instruments') },
+      { id: 'instrumentTech', label: t('detail.instrumentTech') },
+    ],
+    structure,
+    timeline: [{ id: 'timeline', label: t('detail.timeline') }],
+    sources,
+  };
+});
+
+function moduleFields(id: string): DetailFieldDef[] {
+  return detailFields.value[id] ?? [];
+}
+
+function fieldIdsOf(id: string): string[] {
+  return moduleFields(id).map((f) => f.id);
+}
+
 const hiddenSet = computed(() => new Set(hiddenModules.value[selectedId.value ?? ''] ?? []));
-/** 模块默认可见；只有被明确关掉的才隐藏 */
-/** 完成度默认不进详情。显式写上 `+progress` 才显示，和其它「关掉才隐藏」的模块相反。 */
-const showSection = (id: string) =>
-  id === 'progress' ? hiddenSet.value.has('+progress') : !hiddenSet.value.has(id);
+
+type SectionState = 'on' | 'off' | 'partial';
+
+/**
+ * 模块勾选状态：全显示 = ✓，全隐藏 = 空，部分字段隐藏 = 方框里套方块。
+ * 完成度是特例：默认不显示，显式写上 `+progress` 才显示，和其它「关掉才隐藏」相反。
+ */
+function sectionState(id: string): SectionState {
+  if (id === 'progress') return hiddenSet.value.has('+progress') ? 'on' : 'off';
+  if (hiddenSet.value.has(id)) return 'off';
+  const ids = fieldIdsOf(id);
+  if (!ids.length) return 'on';
+  const shown = ids.filter((f) => !hiddenSet.value.has(`${id}.${f}`)).length;
+  if (shown === 0) return 'off';
+  return shown === ids.length ? 'on' : 'partial';
+}
+
+/** 模块是否出现（全隐藏就不占版面，免得留下空标题） */
+const showSection = (id: string) => sectionState(id) !== 'off';
+
+/** 单个字段是否显示（所属模块整块隐藏或全关时一律不显示） */
+const showField = (modId: string, fieldId: string) => {
+  if (!showSection(modId)) return false;
+  if (modId === 'progress') return hiddenSet.value.has('+progress');
+  if (hiddenSet.value.has(`${modId}.${fieldId}`)) return false;
+  return true;
+};
+
+const visibleCreditRows = computed(() =>
+  creditRows.value.filter((c) => showField('credits', c.key))
+);
+
+function writeMarks(key: string, cur: Set<string>) {
+  writeHidden({ ...hiddenModules.value, [key]: [...cur] });
+}
 
 function toggleSection(id: string) {
   const key = selectedId.value ?? '';
   const cur = new Set(hiddenModules.value[key] ?? []);
-  const mark = id === 'progress' ? '+progress' : id;
-  if (cur.has(mark)) cur.delete(mark);
-  else cur.add(mark);
-  writeHidden({ ...hiddenModules.value, [key]: [...cur] });
+  const st = sectionState(id);
+  if (id === 'progress') {
+    if (st === 'on') cur.delete('+progress');
+    else cur.add('+progress');
+  } else if (st === 'on') {
+    // 整块关掉：清掉零散的字段隐藏记录，重新勾上时恢复全部字段
+    for (const f of fieldIdsOf(id)) cur.delete(`${id}.${f}`);
+    cur.add(id);
+  } else {
+    // 半选 / 全隐藏 → 全部显示
+    cur.delete(id);
+    for (const f of fieldIdsOf(id)) cur.delete(`${id}.${f}`);
+  }
+  writeMarks(key, cur);
+}
+
+/** 子菜单里点一个字段：独立开关；整块隐藏时点它 = 只把这一项露出来（半选） */
+function toggleField(modId: string, fieldId: string) {
+  if (modId === 'progress') {
+    toggleSection('progress');
+    return;
+  }
+  const key = selectedId.value ?? '';
+  const cur = new Set(hiddenModules.value[key] ?? []);
+  const fields = fieldIdsOf(modId);
+  if (cur.has(modId)) {
+    cur.delete(modId);
+    for (const f of fields) {
+      if (f === fieldId) cur.delete(`${modId}.${f}`);
+      else cur.add(`${modId}.${f}`);
+    }
+  } else {
+    const mark = `${modId}.${fieldId}`;
+    if (cur.has(mark)) cur.delete(mark);
+    else cur.add(mark);
+    // 所有字段都被单独关掉 = 整块隐藏，收回模块级标记里
+    if (fields.length && fields.every((f) => cur.has(`${modId}.${f}`))) {
+      for (const f of fields) cur.delete(`${modId}.${f}`);
+      cur.add(modId);
+    }
+  }
+  writeMarks(key, cur);
 }
 
 function resetSections() {
@@ -3725,8 +3857,21 @@ function resetSections() {
   writeHidden({ ...hiddenModules.value, [key]: ['+progress'] });
 }
 
-/** 右键菜单只记坐标；打开时按当时的数据渲染，不缓一份快照 */
-const ctxMenu = ref<null | { x: number; y: number }>(null);
+/** 右键菜单状态：坐标 + 子菜单开合 / 钉住 / 展开方向 */
+type CtxMenuState = {
+  x: number;
+  y: number;
+  /** 当前显示子菜单的模块 id */
+  openSub: string | null;
+  /** 点父项或子项后钉住：不跟悬停切换，直到点菜单外 */
+  pinned: boolean;
+  side: 'left' | 'right';
+  /** 子菜单纵向微调（防止展开后超出视口下缘） */
+  subShift: number;
+};
+
+const ctxMenu = ref<CtxMenuState | null>(null);
+const SUB_W = 180;
 
 function onDetailContextMenu(e: MouseEvent) {
   // 只认「空白处」：按钮 / 输入框 / 标签 / 表格 / 标题都有自己的右键语义，
@@ -3735,9 +3880,79 @@ function onDetailContextMenu(e: MouseEvent) {
   if (el?.closest('button, input, select, textarea, a, .tag, table, .d-head h2')) return;
   // 菜单高约 320px、宽 190px：贴着窗口边右键时往里收，别被裁掉
   ctxMenu.value = {
-    x: Math.min(e.clientX, window.innerWidth - 200),
-    y: Math.min(e.clientY, window.innerHeight - 340),
+    x: Math.max(4, Math.min(e.clientX, window.innerWidth - 200)),
+    y: Math.max(4, Math.min(e.clientY, window.innerHeight - 340)),
+    openSub: null,
+    pinned: false,
+    side: 'left',
+    subShift: 0,
   };
+}
+
+/** 子菜单展开后量一次：下方放不下就往回抬，贴住视口下缘以内 */
+function clampSubMenu() {
+  const st = ctxMenu.value;
+  if (!st || !st.openSub) return;
+  const sub = document.querySelector('.detail-menu .ctx-sub') as HTMLElement | null;
+  if (!sub) return;
+  const sr = sub.getBoundingClientRect();
+  const vh = window.innerHeight;
+  let dy = 0;
+  if (sr.bottom > vh - 8) dy -= sr.bottom - (vh - 8);
+  if (sr.top + dy < 8) dy += 8 - (sr.top + dy);
+  if (Math.abs(dy) > 0.5) st.subShift += dy;
+}
+
+/** 打开某个模块的子菜单；钉住后只有 force（点击）才换 */
+function showSubFor(id: string, force = false) {
+  const st = ctxMenu.value;
+  if (!st) return;
+  if (st.pinned && !force) return;
+  const menuEl = document.querySelector('.detail-menu') as HTMLElement | null;
+  const mr = menuEl?.getBoundingClientRect();
+  const side: 'left' | 'right' = mr && window.innerWidth - mr.right >= SUB_W + 10 ? 'right' : 'left';
+  if (st.openSub !== id || st.side !== side) {
+    st.openSub = id;
+    st.side = side;
+    st.subShift = 0;
+  }
+  void nextTick(() => clampSubMenu());
+}
+
+function onModuleHover(id: string) {
+  showSubFor(id);
+}
+
+function onModuleLeave(id: string) {
+  const st = ctxMenu.value;
+  if (!st || st.pinned) return;
+  if (st.openSub === id) st.openSub = null;
+}
+
+/**
+ * 点父项：
+ * - 已经钉住某个子菜单时，点「别的」父项只切换子菜单并继续钉住，不动它的勾选；
+ * - 再点一下当前这个父项（或菜单还没钉住时直接点）才开关模块。
+ */
+function onModuleClick(id: string) {
+  const st = ctxMenu.value;
+  if (!st) return;
+  if (st.pinned && st.openSub !== id) {
+    showSubFor(id, true);
+    return;
+  }
+  toggleSection(id);
+  st.pinned = true;
+  showSubFor(id, true);
+}
+
+/** 点子菜单项：切单个字段，子菜单保持钉住 */
+function onFieldClick(modId: string, fieldId: string) {
+  toggleField(modId, fieldId);
+  const st = ctxMenu.value;
+  if (!st) return;
+  st.pinned = true;
+  showSubFor(modId, true);
 }
 
 function closeCtxMenu() {
@@ -6520,56 +6735,66 @@ onBeforeUnmount(() => {
 
         <!-- 拍号 / 速度 + 调性：值一律左对齐，冒号紧贴标签 -->
         <div class="d-sec" v-if="showSection('meter') || showSection('key')">
-          <div v-if="showSection('meter')" class="d-row">
-            <span class="k">{{ t('detail.meterBpm') }}</span>
+          <div v-if="showField('meter', 'meter') || showField('meter', 'bpm')" class="d-row">
+            <span class="k">{{
+              showField('meter', 'meter') && showField('meter', 'bpm')
+                ? t('detail.meterBpm')
+                : showField('meter', 'meter')
+                  ? t('detail.meterOnly')
+                  : t('detail.bpmOnly')
+            }}</span>
             <b class="num v">
-              <input
-                v-if="editField === 'meter'"
-                ref="editInputEl"
-                v-model="editDraft"
-                class="edit-input meter"
-                :placeholder="t('detail.editMeter')"
-                :disabled="editSaving"
-                @dblclick.stop
-                @keydown.stop
-                @keydown.enter.prevent="commitOnEnter"
-                @keydown.esc.prevent="cancelEdit"
-                @blur="commitOnBlur"
-              />
-              <span
-                v-else
-                class="editable meter-val"
-                :class="{ untagged: !detail.meter }"
-                :title="detail.meter ? t('detail.editMeter') : t('detail.untaggedMeterHint')"
-                @dblclick.stop="startEdit('meter')"
-                >{{ detail.meter ?? t('detail.untagged') }}</span
-              >
-              <span class="dot"> · </span>
-              <input
-                v-if="editField === 'bpm'"
-                ref="editInputEl"
-                v-model="editDraft"
-                class="edit-input bpm"
-                :placeholder="t('detail.editBpm')"
-                :disabled="editSaving"
-                @dblclick.stop
-                @keydown.stop
-                @keydown.enter.prevent="commitOnEnter"
-                @keydown.esc.prevent="cancelEdit"
-                @blur="commitOnBlur"
-              />
-              <span
-                v-else
-                class="editable bpm-val"
-                :class="{ untagged: detail.bpm == null }"
-                :title="detail.bpm != null ? t('detail.editBpm') : t('detail.untaggedBpmHint')"
-                @dblclick.stop="startEdit('bpm')"
-                >{{ detail.bpm ?? t('detail.untagged') }}</span
-              >
-              <span class="dot"> BPM</span>
+              <template v-if="showField('meter', 'meter')">
+                <input
+                  v-if="editField === 'meter'"
+                  ref="editInputEl"
+                  v-model="editDraft"
+                  class="edit-input meter"
+                  :placeholder="t('detail.editMeter')"
+                  :disabled="editSaving"
+                  @dblclick.stop
+                  @keydown.stop
+                  @keydown.enter.prevent="commitOnEnter"
+                  @keydown.esc.prevent="cancelEdit"
+                  @blur="commitOnBlur"
+                />
+                <span
+                  v-else
+                  class="editable meter-val"
+                  :class="{ untagged: !detail.meter }"
+                  :title="detail.meter ? t('detail.editMeter') : t('detail.untaggedMeterHint')"
+                  @dblclick.stop="startEdit('meter')"
+                  >{{ detail.meter ?? t('detail.untagged') }}</span
+                >
+              </template>
+              <span v-if="showField('meter', 'meter') && showField('meter', 'bpm')" class="dot"> · </span>
+              <template v-if="showField('meter', 'bpm')">
+                <input
+                  v-if="editField === 'bpm'"
+                  ref="editInputEl"
+                  v-model="editDraft"
+                  class="edit-input bpm"
+                  :placeholder="t('detail.editBpm')"
+                  :disabled="editSaving"
+                  @dblclick.stop
+                  @keydown.stop
+                  @keydown.enter.prevent="commitOnEnter"
+                  @keydown.esc.prevent="cancelEdit"
+                  @blur="commitOnBlur"
+                />
+                <span
+                  v-else
+                  class="editable bpm-val"
+                  :class="{ untagged: detail.bpm == null }"
+                  :title="detail.bpm != null ? t('detail.editBpm') : t('detail.untaggedBpmHint')"
+                  @dblclick.stop="startEdit('bpm')"
+                  >{{ detail.bpm ?? t('detail.untagged') }}</span
+                >
+                <span class="dot"> BPM</span>
+              </template>
               <!-- 拍号类型是算出来的（单/复/混合）。两套体系结论相反时挂 ⓘ：
                    悬停立刻出说明，不走 title 的浏览器延迟 -->
-              <template v-if="meterKind">
+              <template v-if="showField('meter', 'meter') && meterKind">
                 <span class="dot"> · </span>
                 <span class="mt-type" :class="{ amb: meterKind.ambiguous }">
                   <span class="mt-kind">{{ t(meterKind.kindKey) }}</span>
@@ -6634,7 +6859,7 @@ onBeforeUnmount(() => {
 
         <div class="d-sec" v-if="showSection('credits')">
           <div class="d-h">{{ t('detail.credits') }}</div>
-          <div v-for="c in creditRows" :key="c.key" class="d-row">
+          <div v-for="c in visibleCreditRows" :key="c.key" class="d-row">
             <span class="k">{{ c.label }}</span>
             <input
               v-if="editField === `credit:${c.key}`"
@@ -6707,7 +6932,7 @@ onBeforeUnmount(() => {
         <!-- 乐器组合：摘要（这一首到底用了什么编制）+ 乐器 + 演奏技法 -->
         <div class="d-sec" v-if="showSection('instrumentation')">
           <div class="d-h plain">{{ t('detail.instrumentation') }}</div>
-          <div class="d-row">
+          <div v-if="showField('instrumentation', 'instrumentationAbstract')" class="d-row">
             <span class="k">{{ t('detail.instrumentationAbstract') }}</span>
             <input
               v-if="editField === 'instrumentationAbstract'"
@@ -6732,7 +6957,7 @@ onBeforeUnmount(() => {
             >
           </div>
 
-          <div class="d-sub">
+          <div v-if="showField('instrumentation', 'instruments')" class="d-sub">
             <div class="d-sub-h">{{ t('detail.instruments') }}</div>
             <div v-if="tagsByDim.instrument?.length" class="tag-list">
               <span v-for="tag in tagsByDim.instrument" :key="tag.id" class="tag">
@@ -6752,7 +6977,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="d-sub">
+          <div v-if="showField('instrumentation', 'instrumentTech')" class="d-sub">
             <div class="d-sub-h">{{ t('detail.instrumentTech') }}</div>
             <div v-if="tagsByDim.instrument_technique?.length" class="tag-list">
               <span v-for="tag in tagsByDim.instrument_technique" :key="tag.id" class="tag">
@@ -6780,7 +7005,7 @@ onBeforeUnmount(() => {
         <div class="d-sec" v-if="showSection('structure')">
           <div class="d-h plain">{{ t('detail.structure') }}</div>
 
-          <div class="d-pick" data-field="compositionType">
+          <div v-if="showField('structure', 'compositionType')" class="d-pick" data-field="compositionType">
             <div class="d-row">
               <span class="k">{{ t('detail.compositionType') }}</span>
               <input
@@ -6819,7 +7044,7 @@ onBeforeUnmount(() => {
             </ul>
           </div>
 
-          <div class="d-pick" data-field="form">
+          <div v-if="showField('structure', 'form')" class="d-pick" data-field="form">
             <div class="d-row">
               <span class="k">{{ t('detail.form') }}</span>
               <input
@@ -6862,7 +7087,7 @@ onBeforeUnmount(() => {
                流行作品没有作品号时填 N/A，中文界面读作「不适用」。
                这两项只对母作品 / 独立作品有意义，乐章子项不重复显示。 -->
           <template v-if="!detail.parentId">
-            <div class="d-pick" data-field="formNumber">
+            <div v-if="showField('structure', 'formNumber')" class="d-pick" data-field="formNumber">
               <div class="d-row">
                 <span class="k">{{ t('detail.formNumber') }}</span>
                 <input
@@ -6889,7 +7114,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div class="d-pick" data-field="opusNumber">
+            <div v-if="showField('structure', 'opusNumber')" class="d-pick" data-field="opusNumber">
               <div class="d-row">
                 <span class="k">{{ t('detail.opusNumber') }}</span>
                 <input
@@ -6920,7 +7145,7 @@ onBeforeUnmount(() => {
           <!-- 乐章的两项：子体裁从体裁树补全，速度术语是自由文本。
                标题模板 `%Sub-Type}` / `%Tempo Term}` 就取这里，缺哪项就整段省略。 -->
           <template v-if="detail.parentId">
-            <div class="d-pick" data-field="subType">
+            <div v-if="showField('structure', 'subType')" class="d-pick" data-field="subType">
               <div class="d-row">
                 <span class="k">{{ t('detail.subType') }}</span>
                 <input
@@ -6959,7 +7184,7 @@ onBeforeUnmount(() => {
               </ul>
             </div>
 
-            <div class="d-pick" data-field="tempoTerm">
+            <div v-if="showField('structure', 'tempoTerm')" class="d-pick" data-field="tempoTerm">
               <div class="d-row">
                 <span class="k">{{ t('detail.tempoTerm') }}</span>
                 <input
@@ -7021,21 +7246,21 @@ onBeforeUnmount(() => {
         <div class="d-sec" v-if="showSection('sources')">
           <div class="d-h d-h-act">
             <span>{{ t('detail.sources') }}</span>
-            <span class="d-h-count">{{ t('rec.count', { n: recordings.length }) }}</span>
+            <span v-if="showField('sources', 'recordings')" class="d-h-count">{{ t('rec.count', { n: recordings.length }) }}</span>
             <!-- 版本一多，逐版本的三四个按钮会把面板挤爆；统一收进管理窗口。
                  打开时定位到「当前在看的这一版」，而不是永远第一条。 -->
-            <button class="chip tiny d-manage" @click="openRecManager(activeRecording?.id)">
+            <button v-if="showField('sources', 'recordings')" class="chip tiny d-manage" @click="openRecManager(activeRecording?.id)">
               {{ t('rec.manage') }}
             </button>
           </div>
 
           <!-- 作品层的网易云链接仍单独一行：它属于「这部作品在网上有」，
                而不是某一个录音版本 -->
-          <div class="d-row" v-if="neteaseUrl">
+          <div class="d-row" v-if="neteaseUrl && showField('sources', 'netease')">
             <span class="k">{{ t('detail.netease') }}</span>
             <b class="v"><button class="chip" :title="t('detail.openTitle')" @click="openLink(neteaseUrl)">{{ t('detail.open') }}</button></b>
           </div>
-          <p v-if="!detail.hasAudio && neteaseUrl" class="faint tiny">
+          <p v-if="!detail.hasAudio && neteaseUrl && showField('sources', 'netease')" class="faint tiny">
             {{ t('detail.neteaseNote') }}
           </p>
 
@@ -7043,7 +7268,7 @@ onBeforeUnmount(() => {
                单击 = 切到这一版（波形、播放条的原点都跟着它）；双击 = 打开管理窗口。
                和中间列表的版本子行保持同一套手势，免得同一个动作在两处有两种含义。
                顺序第一的那条绿点常亮 —— 点作品播放会先播它，但不写任何文字标签。 -->
-          <div class="rec-list">
+          <div v-if="showField('sources', 'recordings')" class="rec-list">
             <button
               v-for="r in recordings"
               :key="r.id"
@@ -7064,7 +7289,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 封面：跟在音频下面。只显示绿色文件名（省地方、不抢戏），点开才看图 -->
-          <div class="d-covers">
+          <div v-if="showField('sources', 'covers')" class="d-covers">
             <template v-if="shownCover">
               <button class="cover-file" :title="t('detail.coverView')" @click="viewCover">
                 {{ shownCover.name }}
@@ -7079,7 +7304,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 歌词：紧跟在图片绑定后面。两者都是「把外部文件接到这首作品上」 -->
-          <div class="d-lyrics">
+          <div v-if="showField('sources', 'lyrics')" class="d-lyrics">
             <span class="k">{{ t('detail.lyrics') }}</span>
             <template v-if="detail.instrumental">
               <span class="inst-tag">{{ t('detail.instrumental') }}</span>
@@ -7107,24 +7332,57 @@ onBeforeUnmount(() => {
           详情面板再放一个输入框，等于同一个数有两个入口、还容易改错版本。
         -->
 
-        <!-- 右键菜单：模块显隐。放 aside 里，跟着详情面板一起存在 -->
+        <!-- 右键菜单：模块 + 字段显隐。放 aside 里，跟着详情面板一起存在 -->
         <div
           v-if="ctxMenu"
-          class="ctxmenu"
+          class="ctxmenu detail-menu"
           :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
           @contextmenu.prevent
           @pointerdown.stop
         >
           <div class="ctx-h">{{ t('detail.modules') }}</div>
-          <button
+          <div
             v-for="m in DETAIL_MODULES"
             :key="m.id"
-            class="ctx-item"
-            :class="{ off: !showSection(m.id) }"
-            @click="toggleSection(m.id)"
+            class="ctx-row"
+            @mouseenter="onModuleHover(m.id)"
+            @mouseleave="onModuleLeave(m.id)"
           >
-            <span class="ctx-tick">{{ showSection(m.id) ? '✓' : '' }}</span>{{ t(m.labelKey) }}
-          </button>
+            <button
+              class="ctx-item"
+              :class="{ off: sectionState(m.id) === 'off', partial: sectionState(m.id) === 'partial' }"
+              @click="onModuleClick(m.id)"
+            >
+              <span class="ctx-tick">
+                <template v-if="sectionState(m.id) === 'on'">✓</template>
+                <span v-else-if="sectionState(m.id) === 'partial'" class="ctx-box" aria-hidden="true">
+                  <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
+                    <rect x="1" y="1" width="12" height="12" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4" />
+                    <rect x="4.5" y="4.5" width="5" height="5" rx="0.5" fill="currentColor" />
+                  </svg>
+                </span>
+              </span>
+              <span class="ctx-label">{{ t(m.labelKey) }}</span>
+              <span class="ctx-arrow">›</span>
+            </button>
+            <div
+              v-if="ctxMenu.openSub === m.id"
+              class="ctx-sub"
+              :class="ctxMenu.side"
+              :style="{ top: ctxMenu.subShift - 4 + 'px' }"
+            >
+              <button
+                v-for="f in moduleFields(m.id)"
+                :key="f.id"
+                class="ctx-item"
+                :class="{ off: !showField(m.id, f.id) }"
+                @click="onFieldClick(m.id, f.id)"
+              >
+                <span class="ctx-tick"><template v-if="showField(m.id, f.id)">✓</template></span>
+                <span class="ctx-label">{{ f.label }}</span>
+              </button>
+            </div>
+          </div>
           <div class="ctx-sep" />
           <button class="ctx-item" @click="resetSections">
             <span class="ctx-tick">↺</span>{{ t('detail.modulesAll') }}
@@ -9529,7 +9787,41 @@ html[lang='en'] .k::after { content: ': '; }
 /* 破坏性动作：红字，别和上面的普通项长得一样 */
 .ctx-item.danger { color: var(--warn); }
 .ctx-item.danger:hover { background: var(--surface-2); }
-.ctx-tick { width: 10px; flex: none; color: var(--accent); font-size: calc(10px * var(--pf, 1)); }
+.ctx-tick {
+  width: 11px; height: 11px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--accent); font-size: calc(10px * var(--pf, 1)); line-height: 1;
+}
+/* 详情菜单的勾选槽放大一点：半选的三态复选框（方框套方块）才有足够占位，
+   和同一列的 ✓ 看起来是一个量级。SVG 画，避免 1px 边框在缩放下发虚、显矮。 */
+.detail-menu .ctx-tick {
+  width: calc(14px * var(--pf, 1));
+  height: calc(14px * var(--pf, 1));
+  font-size: calc(12px * var(--pf, 1));
+}
+.ctx-box { display: inline-flex; }
+.ctx-box svg {
+  display: block;
+  width: calc(14px * var(--pf, 1));
+  height: calc(14px * var(--pf, 1));
+}
+.ctx-label { flex: 1 1 auto; min-width: 0; white-space: nowrap; }
+.ctx-arrow {
+  margin-left: auto; flex: none; padding-left: 12px;
+  color: var(--text-faint); font-size: calc(12px * var(--pf, 1)); line-height: 1;
+}
+.ctx-row:hover > .ctx-item .ctx-arrow { color: var(--accent); }
+/* 模块子菜单：挂在父项那一行里，鼠标挪进子菜单不经过别处，不容易闪断 */
+.ctx-row { position: relative; }
+.ctx-sub {
+  position: absolute; min-width: 176px; padding: 4px;
+  max-height: calc(100vh - 16px); overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--line-strong);
+  border-radius: 4px; box-shadow: var(--shadow);
+  z-index: 1;
+}
+.ctx-sub.left { right: calc(100% - 1px); }
+.ctx-sub.right { left: calc(100% - 1px); }
 .ctx-sep { height: 1px; margin: 4px 2px; background: var(--line); }
 
 /* 曲目行菜单：比模块菜单宽一点，因为「从「某某列表」移出」会把列表名带进来 */

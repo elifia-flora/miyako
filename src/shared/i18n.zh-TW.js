@@ -225,6 +225,8 @@ export const ZH_TW = {
   'detail.lyricsAuto': '自動匹配',
   'detail.instrumental': '純音樂',
   'detail.meterBpm': '拍號 / 速度',
+  'detail.meterOnly': '拍號',
+  'detail.bpmOnly': '速度',
   'detail.untagged': '未標注',
   'detail.untaggedMeterHint': '未標注：雙擊填寫；網格與播放按 4/4 渲染',
   'detail.untaggedBpmHint': '未標注：雙擊填寫；播放按 120 BPM',

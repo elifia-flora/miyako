@@ -5,7 +5,7 @@
  * `i18n.zh-TW.js`（台灣）+ `i18n.zh-HK.patch.js`（香港差异表）合成。
  * 改文案去改台湾那份；只有港式用词不同才往差异表里加一条。
  *
- * 生成出来是**完整**的 1431 条，不是「覆盖层」：
+ * 生成出来是**完整**的 1433 条，不是「覆盖层」：
  * 运行时不做缺键回落，就不会出现港台混排。
  */
 export const ZH_HK = {
@@ -225,6 +225,8 @@ export const ZH_HK = {
   'detail.lyricsAuto': '自動匹配',
   'detail.instrumental': '純音樂',
   'detail.meterBpm': '拍號 / 速度',
+  'detail.meterOnly': '拍號',
+  'detail.bpmOnly': '速度',
   'detail.untagged': '未標注',
   'detail.untaggedMeterHint': '未標注：雙擊填寫；網格與播放按 4/4 渲染',
   'detail.untaggedBpmHint': '未標注：雙擊填寫；播放按 120 BPM',

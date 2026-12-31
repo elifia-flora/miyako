@@ -249,6 +249,8 @@ export const JA = {
   'detail.lyricsAuto': '自動マッチ',
   'detail.instrumental': 'インストゥルメンタル',
   'detail.meterBpm': '拍子 / テンポ',
+  'detail.meterOnly': '拍子',
+  'detail.bpmOnly': 'テンポ',
   'detail.untagged': '未設定',
   'detail.untaggedMeterHint': '未設定：ダブルクリックで入力。グリッドと再生は 4/4 として扱います',
   'detail.untaggedBpmHint': '未設定：ダブルクリックで入力。再生は 120 BPM',
